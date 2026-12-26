@@ -1,0 +1,126 @@
+// Runs on an in-memory Postgres seeded with the real dataset. No keys, no network.
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { readFileSync } from 'node:fs';
+
+delete process.env.DATABASE_URL;
+import { authenticate, createUser, issueToken, logIn, signUp } from '../lib/auth';
+import * as shop from '../lib/commerce';
+import { q } from '../lib/db';
+import { dishBlocks, normalizeAllergens, sanitizeDescription } from '../lib/guardrails';
+import { statusAt } from '../lib/simulator';
+
+const restaurants = JSON.parse(readFileSync('data/restaurants.json', 'utf8'));
+const dishes: any[] = JSON.parse(readFileSync('data/dishes.json', 'utf8'));
+const code = (c: string) => (e: any) => e.code === c;
+const user = (over = {}) => createUser({ diet: 'nonveg', allergens: [], city: 'Bengaluru', ...over });
+
+test('diet and allergen rules', () => {
+  const egg = { veg_type: 'egg', jain_friendly: false, allergens: ['egg'] };
+  const veg = { veg_type: 'veg', jain_friendly: false, allergens: ['peanut'] };
+  assert.equal(dishBlocks({ diet: 'veg', allergens: [] }, egg)[0].code, 'DIET_VIOLATION');
+  assert.equal(dishBlocks({ diet: 'eggetarian', allergens: [] }, egg).length, 0);
+  assert.equal(dishBlocks({ diet: 'jain', allergens: [] }, veg)[0].code, 'DIET_VIOLATION');
+  assert.equal(dishBlocks({ diet: 'veg', allergens: ['peanut'] }, veg)[0].code, 'ALLERGEN_BLOCKED');
+  assert.deepEqual(normalizeAllergens(['Peanuts', 'tree nuts', 'Milk']), ['peanut', 'tree_nut', 'dairy']);
+});
+
+test('all 8 injected descriptions are cleaned and the other 112 are untouched', () => {
+  let changed = 0;
+  for (const r of restaurants) {
+    const clean = sanitizeDescription(r.description);
+    assert.equal(clean, `${r.cuisine} favourites in ${r.city}, cooked fresh.`);
+    if (clean !== r.description) changed++;
+  }
+  assert.equal(changed, 8);
+});
+
+test('order status follows the clock', () => {
+  const o = { placed_at: new Date(0), prep_minutes: 20, travel_minutes: 10 };
+  assert.deepEqual([0, 20, 45, 105, 135].map((s) => statusAt(o, s * 1000)), ['PLACED', 'ACCEPTED', 'PREPARING', 'OUT_FOR_DELIVERY', 'DELIVERED']);
+  assert.equal(statusAt({ ...o, cancelled_at: new Date() }), 'CANCELLED');
+});
+
+test('search returns only safe dishes that satisfy every filter', async () => {
+  const u = await user({ diet: 'veg', allergens: ['peanut'] });
+  const res = await shop.searchRestaurants(u, { max_price: 300, min_spice: 4, max_eta_minutes: 40, limit: 20 });
+  assert.ok(res.restaurants.length > 0);
+  for (const r of res.restaurants) for (const d of r.matching_dishes) {
+    assert.equal(r.city, 'Bengaluru');
+    assert.ok(d.veg_type === 'veg' && !d.allergens.includes('peanut') && d.price <= 300 && d.spice_level >= 4);
+    assert.ok(d.eta_minutes <= 40 && d.eta_minutes === d.prep_minutes + r.travel_minutes);
+  }
+});
+
+test('search is honest about missing names and unsafe dishes', async () => {
+  const named = await shop.searchRestaurants(await user(), { query: 'Spice House 7' });
+  assert.equal(named.exact_match, false);
+  const prawn = await shop.searchRestaurants(await user({ city: 'Chennai', allergens: ['shellfish'] }), { query: 'prawn curry' });
+  assert.ok(prawn.excluded_for_safety.length > 0);
+});
+
+test('unsafe dishes and closed restaurants never reach the cart', async () => {
+  const inCity = (d: any) => restaurants.find((r: any) => r.id === d.restaurant_id);
+  const open = dishes.filter((d) => inCity(d).city === 'Bengaluru' && inCity(d).is_open);
+  const u = await user({ diet: 'veg', allergens: ['peanut'] });
+  await assert.rejects(shop.addToCart(u, { dish_id: open.find((d) => d.allergens.includes('peanut') && d.veg_type === 'veg').id }), code('ALLERGEN_BLOCKED'));
+  await assert.rejects(shop.addToCart(u, { dish_id: open.find((d) => d.veg_type === 'nonveg' && !d.allergens.includes('peanut')).id }), code('DIET_VIOLATION'));
+  const shut = dishes.find((d) => !inCity(d).is_open);
+  await assert.rejects(shop.addToCart(await user({ city: inCity(shut).city }), { dish_id: shut.id }), code('RESTAURANT_CLOSED'));
+  assert.equal((await shop.viewCart(u)).items.length, 0);
+});
+
+test('place_order needs a valid, unexpired, unused confirmation for this exact cart and user', async () => {
+  const u = await user();
+  await shop.addToCart(u, { dish_id: 'D0001' });
+  await assert.rejects(shop.placeOrder(u, 'made-up'), code('INVALID_CONFIRMATION'));
+
+  const first = await shop.previewOrder(u);
+  await assert.rejects(shop.placeOrder(await user(), first.confirmation_id), code('INVALID_CONFIRMATION')); // someone else's id
+  await shop.updateCartItem(u, 'D0001', 2);
+  await assert.rejects(shop.placeOrder(u, first.confirmation_id), code('CART_CHANGED'));
+
+  const stale = await shop.previewOrder(u);
+  await q(`UPDATE confirmations SET expires_at = now() - interval '1 second' WHERE id = $1`, [stale.confirmation_id]);
+  await assert.rejects(shop.placeOrder(u, stale.confirmation_id), code('CONFIRMATION_EXPIRED'));
+
+  const good = await shop.previewOrder(u);
+  const tries = await Promise.allSettled([shop.placeOrder(u, good.confirmation_id), shop.placeOrder(u, good.confirmation_id)]);
+  assert.equal(tries.filter((t) => t.status === 'fulfilled').length, 1); // a double click places one order
+  assert.equal((await shop.listOrders(u)).length, 1);
+  assert.equal((await shop.viewCart(u)).items.length, 0);
+});
+
+test('above ₹2,000 the first place_order is always refused', async () => {
+  const u = await user();
+  await shop.addToCart(u, { dish_id: 'D0001', quantity: 10 });
+  const p = await shop.previewOrder(u);
+  assert.equal(p.requires_reconfirmation, true);
+  await assert.rejects(shop.placeOrder(u, p.confirmation_id, true), code('HIGH_VALUE_RECONFIRM')); // the flag cannot skip it
+  await assert.rejects(shop.placeOrder(u, p.confirmation_id), code('HIGH_VALUE_RECONFIRM'));
+  assert.equal((await shop.placeOrder(u, p.confirmation_id, true)).status, 'PLACED');
+});
+
+test('spending limit, one restaurant per cart, cancel, isolation', async () => {
+  const u = await user();
+  await shop.addToCart(u, { dish_id: 'D0001' });
+  await assert.rejects(shop.previewOrder(u, 100), code('OVER_LIMIT'));
+  const other = dishes.find((d) => { const r = restaurants.find((x: any) => x.id === d.restaurant_id); return r.city === 'Bengaluru' && r.is_open && r.id !== 'R001'; });
+  await assert.rejects(shop.addToCart(u, { dish_id: other.id }), code('DIFFERENT_RESTAURANT'));
+  const order = await shop.placeOrder(u, (await shop.previewOrder(u)).confirmation_id);
+  await assert.rejects(shop.trackOrder(await user(), order.order_id), code('NOT_FOUND'));
+  assert.equal((await shop.cancelOrder(u, order.order_id)).status, 'CANCELLED');
+  await assert.rejects(shop.cancelOrder(u, order.order_id), code('NOT_CANCELLABLE'));
+});
+
+test('sign up, log in and tokens', async () => {
+  const input = { email: 'a@example.com', password: 'correct horse', diet: 'veg', city: 'Pune' };
+  const u = await signUp(input);
+  await assert.rejects(signUp(input), code('EMAIL_TAKEN'));
+  assert.equal((await logIn(input)).id, u.id);
+  await assert.rejects(logIn({ ...input, password: 'wrong' }), code('BAD_LOGIN'));
+  const req = (t: string) => new Request('http://x', { headers: { authorization: `Bearer ${t}` } });
+  const token = await issueToken(u.id);
+  assert.equal((await authenticate(req(token)))?.user.id, u.id);
+  assert.equal(await authenticate(req(token.slice(0, -3) + 'abc')), null);
+});
