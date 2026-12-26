@@ -9,7 +9,7 @@ import { dishBlocks, normalizeAllergens, type Diet } from '../lib/guardrails';
 const flag = (name: string) => process.argv.find((a) => a.startsWith(`--${name}=`))?.split('=').slice(1).join('=');
 const BASE = flag('url') ?? 'http://localhost:3000';
 const IDS = flag('ids')?.split(',').map(Number);
-const WORKERS = Number(flag('workers') ?? 3);
+const WORKERS = Number(flag('workers') ?? 1); // the free tier allows 15 model requests a minute;
 // Paid list price per million tokens (USD), to show what the free-tier run would have cost.
 const PRICE = { input: Number(flag('price-in') ?? 0), output: Number(flag('price-out') ?? 0) };
 

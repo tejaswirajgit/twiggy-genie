@@ -9,8 +9,8 @@ import type { User } from './auth';
 import { favourites, pendingConfirmations, viewCart } from './commerce';
 import { mealSlot } from './meal';
 
-export const MODEL = process.env.LLM_MODEL || 'gemini-3.5-flash-lite';
-const FALLBACK_MODEL = 'gemini-3.1-flash-lite';
+// The free tier allows 15 requests a minute per model, so a refused call moves on to the next model.
+const MODELS = [process.env.LLM_MODEL || 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-3-flash-preview'];
 
 export type ChatMessage = { role: 'user' | 'assistant'; content: string };
 export type GenieEvent =
@@ -20,18 +20,21 @@ export type GenieEvent =
   | { type: 'done'; tool_calls: number; input_tokens: number; output_tokens: number; ms: number }
   | { type: 'error'; message: string };
 
-// Free tiers rate-limit and overload. If the main model refuses a call, the same call goes to the fallback.
 const model = wrapLanguageModel({
-  model: google(MODEL),
+  model: google(MODELS[0]),
   middleware: {
     specificationVersion: 'v4',
-    wrapStream: async ({ doStream, params }) => {
-      try {
-        return await doStream();
-      } catch (e) {
-        console.warn(`${MODEL} failed, using ${FALLBACK_MODEL}:`, (e as Error).message?.slice(0, 200));
-        return google(FALLBACK_MODEL).doStream(params);
+    wrapStream: async ({ params }) => {
+      let error: unknown;
+      for (const id of MODELS) {
+        try {
+          return await google(id).doStream(params);
+        } catch (e) {
+          error = e;
+          console.warn(`${id} failed:`, (e as Error).message?.slice(0, 200));
+        }
       }
+      throw error;
     },
   },
 });
