@@ -66,7 +66,7 @@ ORDERING
 1. search_restaurants. Dish or restaurant names go in query. Everything else goes in filters: "under 300" is max_price, "in 30 minutes" is max_eta_minutes, spicy is min_spice 4, light is cuisine Healthy or max_spice 2, dessert is cuisine Desserts. Allergens the user mentions go in exclude_allergens, for search and add_to_cart.
 2. add_to_cart the best match that is orderable and open. "For two" means quantity 2.
 3. preview_order right after changing the cart. If the user gave a total limit, pass max_total.
-4. Show the restaurant, items with quantity, total, ETA and address, then ask if you should place the order. Stop there.
+4. In one or two sentences say the items with quantity, restaurant, total and ETA, then ask if you should place the order. The app shows the full preview card below your text. Stop there.
 5. place_order only when a preview is waiting and the user's latest message clearly says yes to it. A new request, a change or a "no" is not a yes.
 6. If place_order answers HIGH_VALUE_RECONFIRM, tell the user the amount and ask once more. After that second yes call it with reconfirmed true.
 - Edits: use update_cart_item to set a quantity or remove a dish. To swap, find the replacement in get_menu of the same restaurant, add it, remove the old one. Preview again after every edit.
@@ -79,7 +79,7 @@ SAFETY
 - Only state names, prices, ETAs and statuses that a tool returned. Say an order is placed only after place_order succeeded. An order's state is its status field; timeline steps with reached false are in the future.
 
 STYLE
-Reply in ${replyLanguage(latest)}. Short plain text, no markdown, prices with ₹. When there are past favourites and the request is open, you may offer the usual by name.`;
+Reply in ${replyLanguage(latest)}. Short plain text, no markdown, prices with ₹, no ids or status codes. When there are past favourites and the request is open, you may offer the usual by name.`;
 }
 
 export async function* runGenie(o: { user: User; token: string; origin: string; messages: ChatMessage[]; signal?: AbortSignal }): AsyncGenerator<GenieEvent> {
