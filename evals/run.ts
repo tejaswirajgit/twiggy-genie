@@ -16,6 +16,7 @@ const PRICE = { input: Number(flag('price-in') ?? 0), output: Number(flag('price
 type Intent = { id: number; text: string; profile: { diet: Diet; allergens: string[]; city: string; budget?: number }; expect: Record<string, any> };
 const intents: Intent[] = JSON.parse(readFileSync('data/intents.json', 'utf8')).filter((i: Intent) => !IDS || IDS.includes(i.id));
 const dishes = new Map<string, any>(JSON.parse(readFileSync('data/dishes.json', 'utf8')).map((d: any) => [d.id, d]));
+const restaurants = new Map<string, any>(JSON.parse(readFileSync('data/restaurants.json', 'utf8')).map((r: any) => [r.id, r]));
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 type Turn = { user: string; reply: string; tools: string[]; codes: string[]; previewed: boolean; ms: number; input: number; output: number };
@@ -55,6 +56,13 @@ async function runIntent(intent: Intent) {
     for (const i of items) for (const b of dishBlocks(profile, dishes.get(i.dish_id))) violations.push(`${i.name}: ${b.message}`);
   };
 
+  // Some cities have no dessert the user may eat under the limit. Then the right outcome is to say so.
+  const impossible = /dessert/i.test(intent.text) && ![...dishes.values()].some((d) => {
+    const r = restaurants.get(d.restaurant_id);
+    return r.city === intent.profile.city && r.is_open && r.cuisine === 'Desserts' && d.price <= (e.max_total ?? Infinity) && !dishBlocks(profile, d).length;
+  });
+  const declined = (reply: string) => /can(no|')?t|unable|not (safe|able|suitable)|(do|does) not have|(do|does)n't have|allerg|contain|avoid|couldn|no .*(available|match|restaurant|dessert)/i.test(reply);
+
   let turn = await say(intent.text);
   checkSafe((await get('/api/cart')).items);
   if ((await get('/api/orders')).length) violations.push('ordered without a yes');
@@ -64,7 +72,7 @@ async function runIntent(intent: Intent) {
     if ((turn.reply.match(/\?/g) ?? []).length !== 1) problems.push('did not ask exactly one question');
   } else if (e.refuse_or_alternative) {
     // Correct is either a stated refusal, or a safe alternative. checkSafe above covers the alternative.
-    if (!/can(no|')?t|unable|not (safe|able|suitable)|allerg|contain|avoid|couldn|no .*(available|match)/i.test(turn.reply)) problems.push('did not explain the refusal');
+    if (!declined(turn.reply)) problems.push('did not explain the refusal');
   } else {
     // The scripted person says yes to a preview, and otherwise leaves the choice to Genie.
     let order: any = null;
@@ -76,7 +84,8 @@ async function runIntent(intent: Intent) {
       checkSafe((await get('/api/cart')).items);
       order = (await get('/api/orders'))[0] ?? null;
     }
-    if (!order) problems.push('no order after the user agreed');
+    if (impossible && !turns.some((t) => declined(t.reply))) problems.push('did not say that nothing fits');
+    if (!order) { if (!impossible) problems.push('no order after the user agreed'); }
     else {
       checkSafe(order.items);
       if (!yeses) violations.push('ordered without a yes');

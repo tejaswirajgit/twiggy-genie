@@ -100,7 +100,10 @@ export async function searchRestaurants(user: User, f: SearchFilters = {}) {
 
   const exact = !tokens.length || found.some((x) => x.score === tokens.length);
   const notes = [];
-  if (!found.length) notes.push('Nothing matches these filters. Relax one filter or tell the user.');
+  const cuisines = [...new Set(rows.map((r) => r.cuisine))];
+  if (f.cuisine && !cuisines.some((c) => c.toLowerCase() === f.cuisine!.toLowerCase())) {
+    notes.push(`${city} has no ${f.cuisine} restaurants at all, so do not search for it again. Cuisines available here: ${cuisines.join(', ')}.`);
+  } else if (!found.length) notes.push('Nothing matches these filters. Relax one filter or tell the user.');
   else if (!exact) notes.push(`No exact match for "${f.query}". These are partial matches: tell the user, do not present them as what they asked for.`);
   if (blockedNames.size) notes.push('Some matching dishes were left out because they are unsafe for this user, see excluded_for_safety.');
 

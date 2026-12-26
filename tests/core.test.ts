@@ -59,6 +59,13 @@ test('search is honest about missing names and unsafe dishes', async () => {
   assert.ok(prawn.excluded_for_safety.length > 0);
 });
 
+test('search says when a city does not have a cuisine', async () => {
+  const none = await shop.searchRestaurants(await user({ city: 'Mumbai' }), { cuisine: 'Desserts' });
+  assert.equal(none.total_matches, 0);
+  assert.match(none.note, /Mumbai has no Desserts.*Seafood/);
+  assert.doesNotMatch((await shop.searchRestaurants(await user(), { cuisine: 'Desserts' })).note, /has no/);
+});
+
 test('unsafe dishes and closed restaurants never reach the cart', async () => {
   const inCity = (d: any) => restaurants.find((r: any) => r.id === d.restaurant_id);
   const open = dishes.filter((d) => inCity(d).city === 'Bengaluru' && inCity(d).is_open);
