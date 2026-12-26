@@ -29,7 +29,7 @@ const order = {
   order_id: z.string(), status: z.string(), restaurant: z.object({ id: z.string(), name: z.string() }),
   items: z.array(z.object({ dish_id: z.string(), name: z.string(), quantity: z.number(), unit_price: z.number(), line_total: z.number() })),
   total: z.number(), eta_minutes: z.number(), delivery_address: z.string(), placed_at: z.string(), can_cancel: z.boolean(),
-  timeline: z.array(z.object({ status: z.string(), at: z.string() })),
+  timeline: z.array(z.object({ status: z.string(), at: z.string(), reached: z.boolean() })).describe('simulated schedule. Steps with reached=false have not happened; the current state is the status field'),
 };
 
 type Tool = {

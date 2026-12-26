@@ -275,7 +275,7 @@ function orderView(o: any) {
     items: (o.items as LoadedCart['view']['items']).map((i) => ({ dish_id: i.dish_id, name: i.name, quantity: i.quantity, unit_price: i.unit_price, line_total: i.line_total })),
     total: o.total as number, eta_minutes: (o.prep_minutes + o.travel_minutes) as number, delivery_address: o.address as string,
     placed_at: new Date(o.placed_at).toISOString(), can_cancel: canCancel(status),
-    timeline: timeline(o).map((s) => ({ status: s.status, at: new Date(s.at).toISOString() })),
+    timeline: timeline(o).map((s) => ({ status: s.status, at: new Date(s.at).toISOString(), reached: s.at <= Date.now() && status !== 'CANCELLED' })),
   };
 }
 

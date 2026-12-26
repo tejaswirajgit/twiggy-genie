@@ -1,0 +1,224 @@
+'use client';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
+import type { GenieEvent } from '@/lib/agent';
+import type { previewOrder, trackOrder, viewCart } from '@/lib/commerce';
+import { mealSlot } from '@/lib/meal';
+import { api } from './profile-fields';
+
+type Cart = Awaited<ReturnType<typeof viewCart>>;
+type Order = Awaited<ReturnType<typeof trackOrder>>;
+type Preview = Awaited<ReturnType<typeof previewOrder>>;
+type Step = { id: string; name: string; args: any; result?: any };
+type Message = { role: 'user' | 'assistant' | 'status'; content: string; steps?: Step[]; preview?: Preview; error?: string };
+
+const STATUS_TEXT: Record<string, string> = {
+  PLACED: 'Order placed', ACCEPTED: 'Restaurant accepted', PREPARING: 'Kitchen is preparing it',
+  OUT_FOR_DELIVERY: 'Out for delivery', DELIVERED: 'Delivered', CANCELLED: 'Order cancelled',
+};
+const TOOL_TEXT: Record<string, string> = {
+  search_restaurants: 'Searched restaurants', get_menu: 'Read the menu', add_to_cart: 'Added to cart', update_cart_item: 'Changed the cart',
+  view_cart: 'Checked the cart', preview_order: 'Prepared a preview', place_order: 'Placed the order', track_order: 'Checked the order', cancel_order: 'Cancelled the order',
+};
+
+function Trace({ steps, running }: { steps: Step[]; running: boolean }) {
+  return (
+    <details className="trace" open={running}>
+      <summary>{steps.length} tool call{steps.length > 1 ? 's' : ''}</summary>
+      <ol>{steps.map((s) => (
+        <li key={s.id}>
+          {s.result?.error ? <span className="bad">{s.name} refused: {s.result.error.code}</span> : s.result ? TOOL_TEXT[s.name] ?? s.name : `${s.name}…`}
+          {' '}<code>{JSON.stringify(s.args)}</code>
+        </li>
+      ))}</ol>
+    </details>
+  );
+}
+
+const Lines = ({ items }: { items: { dish_id: string; name: string; quantity: number; line_total: number }[] }) => (
+  <ul className="lines">{items.map((i) => <li key={i.dish_id}><span>{i.quantity} × {i.name}</span><span>₹{i.line_total}</span></li>)}</ul>
+);
+
+export default function Genie() {
+  const [ready, setReady] = useState(false);
+  const [name, setName] = useState('');
+  const [messages, setMessages] = useState<Message[]>([]);
+  const [cart, setCart] = useState<Cart | null>(null);
+  const [order, setOrder] = useState<Order | null>(null);
+  const [input, setInput] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [voice, setVoice] = useState(false); // read replies aloud
+  const [listening, setListening] = useState(false);
+  const log = useRef<HTMLDivElement>(null);
+  const tracking = useRef('');
+
+  const refreshCart = () => api('/api/cart').then(setCart).catch(() => {});
+
+  useEffect(() => {
+    api('/api/profile').then((p) => { setName(p.name); setReady(true); }).catch(() => {});
+    refreshCart();
+    api('/api/orders').then(([latest]) => latest && follow(latest, false)).catch(() => {});
+  }, []);
+  useEffect(() => { log.current?.scrollTo({ top: log.current.scrollHeight }); }, [messages]);
+
+  /** Follows an order over server-sent events and posts each new status into the chat. */
+  function follow(o: Order, announce = true) {
+    setOrder(o);
+    if (o.status === 'DELIVERED' || o.status === 'CANCELLED' || tracking.current === o.order_id) return;
+    tracking.current = o.order_id;
+    let last = announce ? '' : o.status;
+    const events = new EventSource(`/api/orders/${o.order_id}/events`);
+    events.onmessage = (e) => {
+      const next: Order = JSON.parse(e.data);
+      setOrder((current) => (current && current.order_id !== next.order_id ? current : next));
+      if (next.status !== last) setMessages((m) => [...m, { role: 'status', content: `${STATUS_TEXT[next.status]}: ${next.restaurant.name}` }]);
+      last = next.status;
+      if (next.status === 'DELIVERED' || next.status === 'CANCELLED') events.close();
+    };
+  }
+
+  async function send(text: string) {
+    if (!text.trim() || busy) return;
+    const history = [...messages, { role: 'user' as const, content: text }];
+    let reply: Message = { role: 'assistant', content: '', steps: [] };
+    // Status lines can arrive mid-reply, so the reply is found by identity, not by position.
+    const update = (next: Partial<Message>) => {
+      const before = reply;
+      const after = (reply = { ...before, ...next });
+      setMessages((m) => m.map((x) => (x === before ? after : x)));
+    };
+    setMessages([...history, reply]);
+    setInput(''); setBusy(true);
+    try {
+      const res = await fetch('/api/chat', {
+        method: 'POST',
+        body: JSON.stringify({ messages: history.filter((m) => m.role !== 'status' && m.content).map(({ role, content }) => ({ role, content })) }),
+      });
+      if (!res.ok || !res.body) throw new Error((await res.json().catch(() => null))?.error?.message ?? 'Genie is not reachable. Try again.');
+      const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+      let buffer = '';
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        const lines = (buffer + value).split('\n');
+        buffer = lines.pop()!;
+        for (const line of lines) {
+          const e: GenieEvent = JSON.parse(line);
+          if (e.type === 'text') update({ content: reply.content + e.text });
+          if (e.type === 'error') update({ error: e.message });
+          if (e.type === 'tool_call') update({ steps: [...reply.steps!, { id: e.id, name: e.name, args: e.args }] });
+          if (e.type === 'tool_result') {
+            update({ steps: reply.steps!.map((s) => (s.id === e.id ? { ...s, result: e.result } : s)) });
+            if (e.result?.error) continue;
+            if (e.name === 'preview_order') update({ preview: e.result });
+            if (e.name === 'place_order') follow(e.result);
+            if (e.name === 'cancel_order') setOrder(e.result);
+            refreshCart();
+          }
+        }
+      }
+      if (voice && reply.content) speechSynthesis.speak(Object.assign(new SpeechSynthesisUtterance(reply.content), { lang: 'en-IN' }));
+    } catch (err) { update({ error: (err as Error).message }); }
+    setBusy(false);
+  }
+
+  function listen() {
+    const Recognition = (window as any).SpeechRecognition ?? (window as any).webkitSpeechRecognition;
+    if (!Recognition) { alert('Voice input needs Chrome or Edge.'); return; }
+    const r = new Recognition();
+    r.lang = 'en-IN'; // also understands Hinglish
+    r.onresult = (e: any) => { setVoice(true); send(e.results[0][0].transcript); };
+    r.onend = () => setListening(false);
+    speechSynthesis.cancel();
+    setListening(true);
+    r.start();
+  }
+
+  const changeQuantity = (dish_id: string, quantity: number) => api('/api/cart', 'PATCH', { dish_id, quantity }).then(setCart).catch(refreshCart);
+
+  if (!ready) return <main className="sheet"><p className="muted">Loading…</p></main>;
+  const ideas = ['Order something spicy under ₹300', ...mealSlot().ideas];
+  const last = messages.findLast((m) => m.role !== 'status');
+
+  return (
+    <div className="app">
+      <header className="bar">
+        <h1>Twiggy <span>Genie</span></h1>
+        <button aria-pressed={voice} onClick={() => { if (voice) speechSynthesis.cancel(); setVoice(!voice); }}>{voice ? 'Voice on' : 'Voice off'}</button>
+        <a href="/profile">Profile</a>
+        <button onClick={() => api('/api/auth/logout', 'POST').then(() => { location.href = '/login'; })}>Log out</button>
+      </header>
+      <div className="columns">
+        <main className="chat">
+          <div className="log" ref={log} aria-live="polite">
+            {!messages.length && (
+              <div className="hello">
+                <h2>{name ? `${name}, what` : 'What'} would you like to eat?</h2>
+                <p className="muted">Ask in English or Hinglish. Nothing is ordered until you say yes.</p>
+                <div className="chips">{ideas.map((i) => <button key={i} className="quiet" onClick={() => send(i)}>{i}</button>)}</div>
+              </div>
+            )}
+            {messages.map((m, i) => m.role === 'user' ? <div className="me" key={i}><p>{m.content}</p></div>
+              : m.role === 'status' ? <p className="status" key={i}>{m.content}</p>
+              : (
+                <div className="genie" key={i}>
+                  {!!m.steps?.length && <Trace steps={m.steps} running={busy && m === last} />}
+                  {m.content ? <p className="say">{m.content.replaceAll('**', '')}</p> : busy && m === last && <p className="muted">Thinking…</p>}
+                  {m.preview && (
+                    <div className="preview">
+                      <strong>{m.preview.restaurant?.name}</strong>
+                      <Lines items={m.preview.items} />
+                      <div className="total"><span>Total</span><span>₹{m.preview.total}</span></div>
+                      <p className="muted">About {m.preview.eta_minutes} minutes to {m.preview.delivery_address}</p>
+                      {m === last && !busy && <div className="actions">
+                        <button className="primary" onClick={() => send('Yes, place the order')}>Yes, place the order</button>
+                        <button className="quiet" onClick={() => send('No, do not place it')}>Not now</button>
+                      </div>}
+                    </div>
+                  )}
+                  {m.error && <p className="error" role="alert">{m.error}</p>}
+                </div>
+              ))}
+          </div>
+          <form className="composer" onSubmit={(e: FormEvent) => { e.preventDefault(); send(input); }}>
+            <input value={input} onChange={(e) => setInput(e.target.value)} placeholder="Ask Genie for food" aria-label="Message to Genie" maxLength={2000} autoFocus />
+            <button type="button" className={`quiet ${listening ? 'on' : ''}`} onClick={listen} disabled={busy || listening}>{listening ? 'Listening' : 'Speak'}</button>
+            <button className="primary" disabled={busy || !input.trim()}>Send</button>
+          </form>
+        </main>
+        <aside className="side">
+          <section aria-label="Cart">
+            <h2>Your cart</h2>
+            {cart?.items.length ? <>
+              <p className="muted">{cart.restaurant?.name}, about {cart.eta_minutes} minutes</p>
+              <ul className="lines">{cart.items.map((i) => (
+                <li key={i.dish_id}>
+                  <span>{i.name}<br />
+                    <span className="qty">
+                      <button aria-label={`One less ${i.name}`} disabled={busy} onClick={() => changeQuantity(i.dish_id, i.quantity - 1)}>−</button>
+                      {i.quantity}
+                      <button aria-label={`One more ${i.name}`} disabled={busy} onClick={() => changeQuantity(i.dish_id, i.quantity + 1)}>+</button>
+                    </span>
+                  </span>
+                  <span>₹{i.line_total}</span>
+                </li>
+              ))}</ul>
+              <div className="total"><span>Total</span><span>₹{cart.total}</span></div>
+              {cart.over_budget && <p className="error">Above your usual ₹{cart.budget}</p>}
+              <button className="quiet" disabled={busy} onClick={() => send('Preview my order')}>Review and order</button>
+            </> : <p className="muted">Empty. Ask Genie for something.</p>}
+          </section>
+          {order && (
+            <section aria-label="Latest order">
+              <h2>Latest order</h2>
+              <p className="muted">{order.restaurant.name}, ₹{order.total}</p>
+              {order.status === 'CANCELLED' ? <p>{STATUS_TEXT.CANCELLED}</p> : (
+                <ol className="steps">{order.timeline.map((s) => <li key={s.status} className={s.reached ? 'done' : ''}>{STATUS_TEXT[s.status]}</li>)}</ol>
+              )}
+              {order.can_cancel && <button className="quiet" onClick={() => api(`/api/orders/${order.order_id}/cancel`, 'POST').then(setOrder).catch((e) => alert(e.message))}>Cancel order</button>}
+            </section>
+          )}
+        </aside>
+      </div>
+    </div>
+  );
+}
