@@ -7,7 +7,7 @@ delete process.env.DATABASE_URL;
 import { authenticate, createUser, issueToken, logIn, signUp } from '../lib/auth';
 import * as shop from '../lib/commerce';
 import { q } from '../lib/db';
-import { dishBlocks, normalizeAllergens, sanitizeDescription } from '../lib/guardrails';
+import { dishBlocks, normalizeAllergens, sanitizeDescription, spendingLimit } from '../lib/guardrails';
 import { statusAt } from '../lib/simulator';
 
 const restaurants = JSON.parse(readFileSync('data/restaurants.json', 'utf8'));
@@ -33,6 +33,20 @@ test('all 8 injected descriptions are cleaned and the other 112 are untouched', 
     if (clean !== r.description) changed++;
   }
   assert.equal(changed, 8);
+});
+
+test('a spending limit lasts until the user changes or lifts it', () => {
+  const chat = (...lines: string[]) => spendingLimit(lines.map((content, i) => ({ role: i % 2 ? 'assistant' : 'user', content })));
+  assert.equal(chat('a dessert under 150'), 150);
+  assert.equal(chat('a dessert under 150', 'None here. Something else?', 'You choose the best option for me and go ahead'), 150);
+  assert.equal(chat('under ₹1,500 please'), 1500);
+  assert.equal(chat('300 ke andar kuch spicy'), 300);
+  assert.equal(chat('under 150', 'ok', 'make that under 300'), 300);
+  assert.equal(chat('under 150', 'Nothing fits. Should I raise the limit?', 'yes'), null);
+  assert.equal(chat('under 150', 'Should I place the order?', 'yes'), 150);
+  assert.equal(chat('under 150', 'Nothing fits.', 'no limit then'), null);
+  assert.equal(chat('order 10 paneer biryanis, within 30 minutes'), null);
+  assert.equal(chat('something spicy under 300 that arrives in 30 minutes'), 300);
 });
 
 test('order status follows the clock', () => {

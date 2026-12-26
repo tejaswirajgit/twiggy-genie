@@ -7,6 +7,7 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import { dynamicTool, jsonSchema, stepCountIs, streamText, wrapLanguageModel } from 'ai';
 import type { User } from './auth';
 import { favourites, pendingConfirmations, viewCart } from './commerce';
+import { spendingLimit } from './guardrails';
 import { mealSlot } from './meal';
 
 // The free tier allows 15 requests a minute per model, so a refused call moves on to the next model.
@@ -48,7 +49,7 @@ export function replyLanguage(text: string) {
   return hits.size ? 'natural Hinglish in Roman script' : 'the same language as the user\'s latest message, which is English unless it clearly is not';
 }
 
-async function instructions(user: User, pending: Awaited<ReturnType<typeof pendingConfirmations>>, latest: string) {
+async function instructions(user: User, pending: Awaited<ReturnType<typeof pendingConfirmations>>, latest: string, limit: number | null) {
   const [cart, usual] = await Promise.all([viewCart(user), favourites(user)]);
   const time = new Date().toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit' });
   return `You are Genie, the ordering assistant of Twiggy, a food delivery app in India. You act only through tools.
@@ -58,6 +59,7 @@ User: ${JSON.stringify({ name: user.name, city: user.city, address: user.address
 Time: ${time} IST, ${mealSlot().name}
 Cart: ${cart.items.length ? JSON.stringify({ restaurant: cart.restaurant, items: cart.items.map((i) => ({ dish_id: i.dish_id, name: i.name, quantity: i.quantity, unit_price: i.unit_price, spice_level: i.spice_level })), total: cart.total }) : 'empty'}
 Preview waiting for the user's yes: ${pending[0] ? JSON.stringify({ confirmation_id: pending[0].id, total: pending[0].total, second_yes_needed: pending[0].reconfirm_asked }) : 'none'}
+Spending limit the user set in this chat: ${limit ? `â‚¹${limit}. Searches and previews above it are refused by the app. If nothing fits, say so and ask whether to raise the limit.` : 'none'}
 Past favourites: ${usual.length ? JSON.stringify(usual) : 'none'}
 
 ASK OR ACT
@@ -73,7 +75,7 @@ ORDERING
 5. place_order only when a preview is waiting and the user's latest message clearly says yes to it. A new request, a change or a "no" is not a yes.
 6. If place_order answers HIGH_VALUE_RECONFIRM, tell the user the amount and ask once more. After that second yes call it with reconfirmed true.
 - Edits: use update_cart_item to set a quantity or remove a dish. To swap, find the replacement in get_menu of the same restaurant, add it, remove the old one. Preview again after every edit.
-- A price, time or allergen limit from any earlier message still applies to every later search, substitute and preview (max_price and max_total) until the user changes it. If nothing fits the limit, say so and ask whether to raise it. Never go over it yourself, even when told to choose.
+- A time or allergen limit from any earlier message still applies to every later search and substitute until the user changes it.
 - If a search has exact_match false, say what you could not find and offer the closest options as a question. Do not add a partial match unless the user told you to choose.
 
 SAFETY
@@ -89,6 +91,7 @@ Reply in ${replyLanguage(latest)}. Short plain text, no markdown, prices with â‚
 export async function* runGenie(o: { user: User; token: string; origin: string; messages: ChatMessage[]; signal?: AbortSignal }): AsyncGenerator<GenieEvent> {
   const started = Date.now();
   const pending = await pendingConfirmations(o.user); // previews shown before this message arrived
+  const limit = spendingLimit(o.messages);
   const mcp = new Client({ name: 'genie', version: '1.0.0' });
   await mcp.connect(new StreamableHTTPClientTransport(new URL('/mcp', o.origin), { requestInit: { headers: { Authorization: `Bearer ${o.token}` } } }));
 
@@ -98,6 +101,9 @@ export async function* runGenie(o: { user: User; token: string; origin: string; 
       if (!shown) return { error: { code: 'WAIT_FOR_YES', message: 'The user has not answered this preview yet. Show it and wait for their next message.' } };
       args = { ...args, reconfirmed: shown.reconfirm_asked && args.reconfirmed === true };
     }
+    // The model forgets a limit after a few turns, so the app applies it, whatever arguments the model sent.
+    if (limit && name === 'search_restaurants') args = { ...args, max_price: Math.min(args.max_price ?? limit, limit) };
+    if (limit && name === 'preview_order') args = { ...args, max_total: Math.min(args.max_total ?? limit, limit) };
     const r: any = await mcp.callTool({ name, arguments: args });
     if (!r.isError) return r.structuredContent;
     try { return JSON.parse(r.content[0].text); } catch { return { error: { code: 'INVALID_INPUT', message: String(r.content?.[0]?.text) } }; }
@@ -111,7 +117,7 @@ export async function* runGenie(o: { user: User; token: string; origin: string; 
     const offered = tools.filter((t) => t.name !== 'place_order' || pending.length > 0);
     const result = streamText({
       model,
-      instructions: await instructions(o.user, pending, o.messages.at(-1)!.content),
+      instructions: await instructions(o.user, pending, o.messages.at(-1)!.content, limit),
       messages: o.messages,
       tools: Object.fromEntries(offered.map((t) => [t.name, dynamicTool({
         description: t.description, inputSchema: jsonSchema(t.inputSchema as any), execute: (args) => callTool(t.name, args),

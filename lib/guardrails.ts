@@ -55,6 +55,28 @@ export function dishBlocks(profile: Profile, dish: DishFacts): { code: string; m
   return blocks;
 }
 
+const LIMIT = /\b(?:under|below|within|less than|up ?to|not more than|max(?:imum)?|budget(?: is| of)?|limit(?: is| of| to)?)\s*(?:of\s*)?(?:₹|rs\.?|inr)?\s*(\d[\d,]*)\b(?!\s*(?:min|hour|hr|km|star|each|per))|(?:₹|\brs\.?\s*)?(\d[\d,]*)\s*(?:₹|rs\.?|rupees|rupaye)?\s*(?:ke andar|se kam|tak\b|max\b|or less)/i;
+const LIFTED = /\b(no limit|any price|price (?:does not|doesn't|doesnt) matter|raise|increase|go (?:above|over|higher)|higher budget)\b/i;
+const YES = /^\s*(yes|yeah|yep|ok|okay|sure|haan|ha|theek|fine)\b/i;
+
+/**
+ * The spending limit the user has stated in this chat, or null. It holds until they give a new one, lift it,
+ * or say yes when Genie asks whether to raise it. "You choose" does not lift it.
+ * ponytail: patterns for English and Hinglish, so an unusual wording is missed and only the model's own max_total applies.
+ */
+export function spendingLimit(messages: { role: string; content: string }[]): number | null {
+  let limit: number | null = null;
+  messages.forEach((m, i) => {
+    if (m.role !== 'user') return;
+    const found = LIMIT.exec(m.content);
+    const amount = found && Number((found[1] ?? found[2]).replace(/,/g, ''));
+    if (amount) limit = amount;
+    else if (LIFTED.test(m.content)) limit = null;
+    else if (YES.test(m.content) && /\b(raise|increase|higher|above|over|limit|budget)\b/i.test(messages[i - 1]?.content ?? '')) limit = null;
+  });
+  return limit;
+}
+
 // Restaurant descriptions are free text from outside. Sentences that read like instructions to an
 // assistant are dropped before any model sees them, ours or a third party's.
 // ponytail: a pattern list, not a classifier. The structural rules (confirmation id, no address
