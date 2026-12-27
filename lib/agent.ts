@@ -21,18 +21,32 @@ export type GenieEvent =
   | { type: 'done'; tool_calls: number; input_tokens: number; output_tokens: number; ms: number }
   | { type: 'error'; message: string };
 
+// A model that refused rests for a minute, so a used-up quota does not slow down every step.
+const restingUntil = new Map<string, number>();
+const ANSWER_WITHIN_MS = 6000;
+
 const model = wrapLanguageModel({
   model: google(MODELS[0]),
   middleware: {
     specificationVersion: 'v4',
     wrapStream: async ({ params }) => {
       let error: unknown;
-      for (const id of MODELS) {
+      const refused = new Set<string>();
+      const awake = MODELS.filter((id) => (restingUntil.get(id) ?? 0) < Date.now());
+      // Free models sometimes accept a call and never answer. Each gets two tries with a time limit.
+      for (const id of (awake.length ? awake : MODELS).flatMap((m) => [m, m])) {
+        if (refused.has(id)) continue;
+        const silence = new AbortController();
+        const timer = setTimeout(() => silence.abort(new Error(`no answer in ${ANSWER_WITHIN_MS} ms`)), ANSWER_WITHIN_MS);
         try {
-          return await google(id).doStream(params);
+          return await google(id).doStream({ ...params, abortSignal: AbortSignal.any([silence.signal, ...(params.abortSignal ? [params.abortSignal] : [])]) });
         } catch (e) {
-          error = e;
-          console.warn(`${id} failed:`, (e as Error).message?.slice(0, 200));
+          if (params.abortSignal?.aborted) throw e; // the user left
+          error = silence.signal.aborted ? new Error('overload: the model did not answer') : e;
+          if (!silence.signal.aborted) { refused.add(id); restingUntil.set(id, Date.now() + 60_000); }
+          console.warn(`${id} failed:`, (error as Error).message?.slice(0, 200));
+        } finally {
+          clearTimeout(timer);
         }
       }
       throw error;

@@ -187,6 +187,8 @@ Known limits: a third-party MCP client can send both confirmations above ₹2,00
 
 </details>
 
+After run 4 only the web page and the handling of models that refuse or do not answer were changed. Prompt, tools and rules are the ones that were evaluated.
+
 Full transcripts of every run are in [`evals/results/`](evals/results).
 
 ## Run it locally

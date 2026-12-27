@@ -228,7 +228,9 @@ export default function Genie() {
       heard = Array.from(e.results, (x: any) => x[0].transcript.trim()).join(' ');
       setInput(heard);
       clearTimeout(silence);
-      silence = setTimeout(() => r.stop(), 1500);
+      // "I asked for the" is not finished, so wait longer after a word that needs another one.
+      const unfinished = /\b(the|a|an|for|with|and|or|but|to|of|in|on|from|is|are|like|which|that|some|my|under|within|below|about|want|need|ask|asked|have|get|add|can|i|me|ke|ki|ka|aur|mujhe)$/i.test(heard);
+      silence = setTimeout(() => r.stop(), unfinished ? 4000 : 2000);
     };
     r.onerror = (e: any) => { if (e.error === 'not-allowed') { endTalk(); alert('Allow the microphone for this site to use voice.'); } };
     r.onend = () => {
