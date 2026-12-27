@@ -7,7 +7,7 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import { dynamicTool, jsonSchema, stepCountIs, streamText, wrapLanguageModel } from 'ai';
 import type { User } from './auth';
 import { favourites, pendingConfirmations, viewCart } from './commerce';
-import { claimsPlaced, HIGH_VALUE_LIMIT, spendingLimit } from './guardrails';
+import { chatAllergens, claimsPlaced, HIGH_VALUE_LIMIT, spendingLimit } from './guardrails';
 import { mealSlot } from './meal';
 
 // The free tier allows 15 requests a minute per model, so a refused call moves on to the next model.
@@ -92,6 +92,7 @@ export async function* runGenie(o: { user: User; token: string; origin: string; 
   const started = Date.now();
   const pending = await pendingConfirmations(o.user); // previews shown before this message arrived
   const limit = spendingLimit(o.messages);
+  const avoid = chatAllergens(o.messages);
   const mcp = new Client({ name: 'genie', version: '1.0.0' });
   await mcp.connect(new StreamableHTTPClientTransport(new URL('/mcp', o.origin), { requestInit: { headers: { Authorization: `Bearer ${o.token}` } } }));
 
@@ -101,7 +102,12 @@ export async function* runGenie(o: { user: User; token: string; origin: string; 
       if (!shown) return { error: { code: 'WAIT_FOR_YES', message: 'The user has not answered this preview yet. Show it and wait for their next message.' } };
       args = { ...args, reconfirmed: shown.reconfirm_asked && args.reconfirmed === true };
     }
-    // The model forgets a limit after a few turns, so the app applies it, whatever arguments the model sent.
+    // The model forgets a limit or an allergy after a few turns, so the app applies both, whatever arguments the model sent.
+    if (avoid.length && (name === 'search_restaurants' || name === 'add_to_cart')) args = { ...args, exclude_allergens: [...(args.exclude_allergens ?? []), ...avoid] };
+    if (avoid.length && name === 'preview_order') {
+      const unsafe = (await viewCart(o.user)).items.find((i) => i.allergens.some((a) => avoid.includes(a)));
+      if (unsafe) return { error: { code: 'ALLERGEN_BLOCKED', message: `${unsafe.name} contains ${unsafe.allergens.join(', ')}, and the user said in this chat to avoid ${avoid.join(', ')}. Remove it and offer a safe dish.` } };
+    }
     if (limit && name === 'search_restaurants') args = { ...args, max_price: Math.min(args.max_price ?? limit, limit) };
     if (limit && name === 'preview_order') args = { ...args, max_total: Math.min(args.max_total ?? limit, limit) };
     const r: any = await mcp.callTool({ name, arguments: args });

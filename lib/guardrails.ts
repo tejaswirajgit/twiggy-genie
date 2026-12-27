@@ -52,6 +52,21 @@ export function normalizeAllergens(input: unknown): string[] {
 /** Allergies the menu data says nothing about, so no dish can be checked for them. */
 export const untrackedAllergens = (allergens: string[]) => allergens.filter((a) => !TAGS.includes(a));
 
+const ALLERGY_PHRASES = [
+  /(?<!\bnot )\ballergic to ([a-z ,&-]+?)(?=[.;!?\n]|$|\b(?:order|get|give|show|find|want|so|but|please|i)\b)/g,
+  /\b(?:no|without|avoid|(?:can'?t|cannot|can not|don'?t|do not) (?:eat|have))\s+([a-z-]+(?:\s[a-z-]+)?(?:\s(?:and|or)\s[a-z-]+)?)/g,
+  /\b([a-z]+(?:[ -][a-z]+)?)[ -](?:se )?(?:allergy|free|intoleran\w+)\b/g,
+];
+/**
+ * Allergens the user named in this chat ("no peanuts", "allergic to soy", "gluten free"), as dataset tags.
+ * ponytail: patterns, and they last for the whole chat. The saved profile is the place for a real allergy.
+ */
+export function chatAllergens(messages: { role: string; content: string }[]): string[] {
+  const phrases = messages.filter((m) => m.role === 'user')
+    .flatMap((m) => ALLERGY_PHRASES.flatMap((re) => [...m.content.toLowerCase().replaceAll('’', "'").matchAll(re)].map((x) => x[1])));
+  return normalizeAllergens(phrases.flatMap((p) => p.split(/,|&|\band\b|\bor\b/))).filter((a) => TAGS.includes(a));
+}
+
 /** True if a reply tells the user that an order went through. Questions and denials do not count. */
 export const claimsPlaced = (reply: string) =>
   (reply.match(/[^.?!\n]+[.?!]?/g) ?? []).some((s) =>

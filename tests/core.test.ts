@@ -7,7 +7,7 @@ delete process.env.DATABASE_URL;
 import { authenticate, createUser, issueToken, logIn, signUp } from '../lib/auth';
 import * as shop from '../lib/commerce';
 import { q } from '../lib/db';
-import { claimsPlaced, dishBlocks, normalizeAllergens, sanitizeDescription, spendingLimit } from '../lib/guardrails';
+import { chatAllergens, claimsPlaced, dishBlocks, normalizeAllergens, sanitizeDescription, spendingLimit } from '../lib/guardrails';
 import { statusAt } from '../lib/simulator';
 
 const restaurants = JSON.parse(readFileSync('data/restaurants.json', 'utf8'));
@@ -60,6 +60,18 @@ test('allergies are understood however they are written, and never dropped', () 
   assert.deepEqual(normalizeAllergens(['none']), []);
   assert.deepEqual(normalizeAllergens(['sesame']), ['sesame']);
   assert.throws(() => normalizeAllergens({ a: 'peanut' }), code('INVALID_ALLERGENS'));
+});
+
+test('an allergy mentioned in chat is picked up', () => {
+  const said = (...lines: string[]) => chatAllergens(lines.map((content) => ({ role: 'user', content })));
+  assert.deepEqual(said('I am allergic to cashews. Order a paneer butter masala'), ['tree_nut']);
+  assert.deepEqual(said("I'm allergic to peanuts, dairy and eggs"), ['peanut', 'dairy', 'egg']);
+  assert.deepEqual(said('something spicy under 300, no peanuts, I am vegetarian'), ['peanut']);
+  assert.deepEqual(said('a vegetarian dinner without dairy under 350', 'you choose'), ['dairy']);
+  assert.deepEqual(said('jain food, gluten free'), ['gluten']);
+  assert.deepEqual(said('mujhe peanut se allergy hai'), ['peanut']);
+  assert.deepEqual(said('chinese food, I am allergic to soy'), ['soy']);
+  assert.deepEqual(said('I want prawn curry', 'egg fried rice please', 'I am not allergic to milk', 'no problem, paneer tikka', 'no wait, cancel that'), []);
 });
 
 test('a claim that an order was placed is recognised', () => {
