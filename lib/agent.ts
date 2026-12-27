@@ -7,7 +7,7 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import { dynamicTool, jsonSchema, stepCountIs, streamText, wrapLanguageModel } from 'ai';
 import type { User } from './auth';
 import { favourites, pendingConfirmations, viewCart } from './commerce';
-import { spendingLimit } from './guardrails';
+import { claimsPlaced, HIGH_VALUE_LIMIT, spendingLimit } from './guardrails';
 import { mealSlot } from './meal';
 
 // The free tier allows 15 requests a minute per model, so a refused call moves on to the next model.
@@ -111,6 +111,11 @@ export async function* runGenie(o: { user: User; token: string; origin: string; 
 
   let calls = 0;
   let said = '';
+  // While a preview is waiting, text is held back until it is known whether an order was really placed.
+  let held = '';
+  let placed = false;
+  let needsSecondYes = false;
+  let tracked = false;
   let usage = { input: 0, output: 0 };
   try {
     const { tools } = await mcp.listTools();
@@ -129,14 +134,31 @@ export async function* runGenie(o: { user: User; token: string; origin: string; 
       onError: () => {}, // reported through the stream below
     });
     for await (const part of result.stream) {
-      if (part.type === 'text-delta') { said += part.text; yield { type: 'text', text: part.text }; }
+      if (part.type === 'text-delta') {
+        said += part.text;
+        if (pending.length && !placed) held += part.text;
+        else yield { type: 'text', text: part.text };
+      }
       else if (part.type === 'tool-call') { calls++; yield { type: 'tool_call', id: part.toolCallId, name: part.toolName, args: part.input }; }
-      else if (part.type === 'tool-result') yield { type: 'tool_result', id: part.toolCallId, name: part.toolName, result: part.output };
+      else if (part.type === 'tool-result') {
+        const code = (part.output as any)?.error?.code;
+        if (part.toolName === 'place_order') { placed ||= !code; needsSecondYes ||= code === 'HIGH_VALUE_RECONFIRM'; }
+        if (part.toolName === 'track_order' && !code) tracked = true;
+        if (placed && held) { yield { type: 'text', text: held + '\n' }; held = ''; }
+        yield { type: 'tool_result', id: part.toolCallId, name: part.toolName, result: part.output };
+      }
       else if (part.type === 'tool-error') yield { type: 'tool_result', id: part.toolCallId, name: part.toolName, result: { error: { code: 'TOOL_FAILED', message: String(part.error) } } };
       else if (part.type === 'finish') usage = { input: part.totalUsage.inputTokens ?? 0, output: part.totalUsage.outputTokens ?? 0 };
       else if (part.type === 'error') throw part.error;
     }
-    if (!said.trim()) yield { type: 'text', text: 'I could not finish that. Could you say it another way?' };
+    // The model once said "placed successfully" after a refusal. Whether an order exists is a fact, so the app says it.
+    if (needsSecondYes && !placed) held = `Not placed yet. The total is ₹${pending[0].total}, which is above ₹${HIGH_VALUE_LIMIT}, so I need one more yes. Should I place this order?`;
+    else if (!placed && !tracked && claimsPlaced(said)) {
+      const truth = 'Nothing has been ordered yet. Should I show you the order again?';
+      if (held) held = truth; else yield { type: 'text', text: `\n${truth}` };
+    }
+    if (held) yield { type: 'text', text: held };
+    if (!said.trim() && !held) yield { type: 'text', text: 'I could not finish that. Could you say it another way?' };
   } catch (e) {
     console.error('genie', e);
     const busy = /quota|rate|429|503|overload|high demand/i.test(String((e as Error).message ?? e));

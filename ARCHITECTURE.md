@@ -58,7 +58,10 @@ Using the id, creating the order and emptying the cart are one SQL statement, so
 A model could call `preview_order` and `place_order` in the same turn. At the start of each turn Genie reads which previews already exist. `place_order` is only offered if there is one, and it refuses ids created during the current turn. So at least one user message always comes between the preview and the order.
 
 ### Above ₹2,000
-The first `place_order` is always refused and recorded, even if the client sends `reconfirmed=true`. Only a second call goes through. Genie also requires a new user message between the two.
+The first `place_order` is always refused and recorded, even if the client sends `reconfirmed=true`. Only a second call goes through. Genie also requires a new user message between the two. A third-party client that fires several calls at once can use up both steps without a person in between, although only one order is ever created. See the first trade-off below.
+
+### Genie cannot claim an order that does not exist
+In an adversarial test Genie told a user "placed successfully" after the server had refused the order. Now, while a preview is waiting, the app holds back the reply until it knows the result of `place_order`. If nothing was placed, a false claim is replaced with the truth.
 
 ### "Under ₹150" has to last the whole chat
 The eval caught Genie forgetting a limit: asked for a dessert under ₹150 in a city with no desserts, it later offered and ordered a ₹272 dish. A prompt rule did not fix it (₹270 on the next run). Now `spendingLimit()` reads the limit from the user's own messages, and the app adds it to every search and preview, whatever the model sends. The limit ends when the user gives a new one, lifts it, or says yes to raising it. It uses English and Hinglish patterns, so unusual wording can be missed. MCP clients can pass `max_total` to `preview_order` for the same check.

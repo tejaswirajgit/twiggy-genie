@@ -94,6 +94,7 @@ async function handle(req: Request, { params }: { params: Promise<{ path: string
     let body: any = {};
     if (req.method !== 'GET') {
       const text = await req.text();
+      if (/\\u0000|\0/.test(text)) return fail(400, 'INVALID_INPUT', 'Null characters are not allowed.'); // Postgres cannot store them
       try { body = text ? JSON.parse(text) : {}; } catch { return fail(400, 'INVALID_JSON', 'The body is not valid JSON.'); }
     }
     const result = await route[2]({ req, user: auth?.user as User, body, query: parseQuery(new URL(req.url).searchParams), id: path.match(route[1])?.[1] ?? '' });

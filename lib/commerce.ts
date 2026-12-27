@@ -5,7 +5,7 @@ import type { User } from './auth';
 import { q } from './db';
 import { CommerceError } from './errors';
 import { distanceKm, normalizeCity, travelMinutes } from './eta';
-import { dishBlocks, HIGH_VALUE_LIMIT, normalizeAllergens, sanitizeDescription } from './guardrails';
+import { dishBlocks, HIGH_VALUE_LIMIT, normalizeAllergens, sanitizeDescription, untrackedAllergens } from './guardrails';
 import { canCancel, statusAt, timeline } from './simulator';
 
 type DishRow = {
@@ -105,6 +105,8 @@ export async function searchRestaurants(user: User, f: SearchFilters = {}) {
     notes.push(`${city} has no ${f.cuisine} restaurants at all, so do not search for it again. Cuisines available here: ${cuisines.join(', ')}.`);
   } else if (!found.length) notes.push('Nothing matches these filters. Relax one filter or tell the user.');
   else if (!exact) notes.push(`No exact match for "${f.query}". These are partial matches: tell the user, do not present them as what they asked for.`);
+  const untracked = untrackedAllergens([...user.allergens, ...avoid]);
+  if (untracked.length) notes.push(`The menu data has no information about ${untracked.join(', ')}, so no dish was checked for it. Tell the user.`);
   if (blockedNames.size) notes.push('Some matching dishes were left out because they are unsafe for this user, see excluded_for_safety.');
 
   return {
@@ -146,6 +148,8 @@ async function loadCart(user: User) {
   const travel = restaurant ? travelMinutes(user, restaurant) : 0;
   const warnings = [];
   if (total > user.budget) warnings.push(`Total ₹${total} is above the user's usual budget of ₹${user.budget}. Point this out.`);
+  const untracked = untrackedAllergens(user.allergens);
+  if (untracked.length) warnings.push(`The menu data has no information about ${untracked.join(', ')}, so this order was not checked for it. Tell the user.`);
   if (total > HIGH_VALUE_LIMIT) warnings.push(`Total is above ₹${HIGH_VALUE_LIMIT}. The user must confirm twice.`);
   const view = {
     restaurant: restaurant && { id: restaurant.id, name: restaurant.name, is_open: restaurant.is_open },
@@ -254,18 +258,21 @@ export async function placeOrder(user: User, confirmationId: string, reconfirmed
     throw new CommerceError('HIGH_VALUE_RECONFIRM', `Not placed. The total is ₹${cart.view.total}, above ₹${HIGH_VALUE_LIMIT}. Ask the user to confirm this amount again. After a second yes, call place_order with the same confirmation_id and reconfirmed=true.`);
   }
 
-  // One statement, so using the confirmation, creating the order and emptying the cart all happen or none do.
+  // One statement, so using the confirmation, creating the order and emptying the cart happen together.
+  // The order is created only by the call that emptied the cart, so two previews of one cart, confirmed at
+  // the same moment, still make one order.
   const [order] = await q(
     `WITH c AS (
        UPDATE confirmations SET used_at = now() WHERE id = $1::uuid AND used_at IS NULL AND expires_at > now() RETURNING user_id
      ), emptied AS (
-       DELETE FROM cart_items WHERE user_id IN (SELECT user_id FROM c)
+       DELETE FROM cart_items WHERE user_id IN (SELECT user_id FROM c) RETURNING 1
      )
      INSERT INTO orders (user_id, restaurant_id, restaurant_name, items, total, prep_minutes, travel_minutes, address)
-     SELECT user_id, $2::text, $3::text, $4::jsonb, $5::int, $6::int, $7::int, $8::text FROM c RETURNING *`,
-    [c.id, cart.restaurant!.id, cart.restaurant!.name, JSON.stringify(cart.view.items), cart.view.total, cart.prep, cart.travel, `${user.address}, ${user.city}`],
+     SELECT user_id, $2::text, $3::text, $4::jsonb, $5::int, $6::int, $7::int, $8::text FROM c
+     WHERE (SELECT count(*) FROM emptied) = $9::int RETURNING *`,
+    [c.id, cart.restaurant!.id, cart.restaurant!.name, JSON.stringify(cart.view.items), cart.view.total, cart.prep, cart.travel, `${user.address}, ${user.city}`, cart.rows.length],
   );
-  if (!order) throw new CommerceError('CONFIRMATION_USED', 'This confirmation id was already used or has expired.');
+  if (!order) throw new CommerceError('CONFIRMATION_USED', 'This confirmation id was already used or has expired, or this cart was just ordered.');
   return orderView(order);
 }
 

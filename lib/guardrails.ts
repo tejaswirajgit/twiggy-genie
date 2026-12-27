@@ -1,6 +1,8 @@
 // Safety rules as pure functions: no database, no LLM. REST, MCP and Genie all go through
 // lib/commerce.ts, which calls these, so a rule here holds for every client.
 
+import { CommerceError } from './errors';
+
 export const DIETS = ['veg', 'jain', 'eggetarian', 'nonveg'] as const;
 export type Diet = (typeof DIETS)[number];
 
@@ -10,24 +12,51 @@ export const HIGH_VALUE_LIMIT = 2000;
 export type Profile = { diet: Diet; allergens: string[] };
 export type DishFacts = { veg_type: string; jain_friendly: boolean; allergens: string[] };
 
-// What people type, mapped to the dataset's tags. "nuts" is ambiguous, so it blocks both kinds.
-const ALLERGEN_ALIASES: Record<string, string[]> = {
-  peanuts: ['peanut'], groundnut: ['peanut'], groundnuts: ['peanut'],
-  nut: ['tree_nut', 'peanut'], nuts: ['tree_nut', 'peanut'],
-  tree_nuts: ['tree_nut'], treenut: ['tree_nut'], treenuts: ['tree_nut'], cashew: ['tree_nut'], almond: ['tree_nut'],
-  milk: ['dairy'], lactose: ['dairy'], wheat: ['gluten'], eggs: ['egg'], soya: ['soy'],
-  prawn: ['shellfish'], prawns: ['shellfish'], shrimp: ['shellfish'], crab: ['shellfish'], seafood: ['shellfish'],
+// What people type, mapped to the dataset's seven tags.
+const ALLERGEN_WORDS: Record<string, string> = {
+  peanut: 'peanut groundnut ground_nut peanut_butter moongphali mungfali',
+  tree_nut: 'tree_nut treenut cashew almond walnut pistachio pista hazelnut pecan macadamia kaju badam akhrot',
+  dairy: 'dairy milk lactose cheese paneer butter ghee cream curd yogurt yoghurt dahi whey casein khoya mawa malai buttermilk',
+  gluten: 'gluten wheat maida atta sooji suji rava barley rye',
+  egg: 'egg anda',
+  soy: 'soy soya soybean soyabean tofu',
+  shellfish: 'shellfish shell_fish seafood prawn shrimp crab lobster oyster clam mussel squid jhinga crustacean',
+};
+const TAGS = Object.keys(ALLERGEN_WORDS);
+const tagsFor = (word: string) => {
+  const one = word.replace(/s$/, '');
+  if (one === 'nut') return ['tree_nut', 'peanut']; // ambiguous, so it blocks both kinds
+  return TAGS.filter((t) => ALLERGEN_WORDS[t].split(' ').includes(one));
 };
 
+/**
+ * The dataset tags for what the user wrote. A whole phrase wins ("peanut butter" is peanut), then its words
+ * ("milk products" is dairy). Unknown ones are kept, so untrackedAllergens can warn about them.
+ */
 export function normalizeAllergens(input: unknown): string[] {
-  if (!Array.isArray(input)) return [];
+  if (input == null) return [];
+  const list = typeof input === 'string' ? input.split(/[,;&/]|\band\b/i) : input;
+  // Never drop an allergy silently because it arrived in the wrong shape.
+  if (!Array.isArray(list) || list.some((x) => typeof x !== 'string')) throw new CommerceError('INVALID_ALLERGENS', 'allergens must be a list of words, for example ["peanut", "dairy"].');
   const out = new Set<string>();
-  for (const raw of input) {
-    const key = String(raw).trim().toLowerCase().replace(/[\s-]+/g, '_');
-    if (key) for (const a of ALLERGEN_ALIASES[key] ?? [key]) out.add(a);
+  for (const raw of list as string[]) {
+    const key = raw.trim().toLowerCase().replace(/[\s-]+/g, '_');
+    if (!key || /^(none|no|nil|na|n\/a)$/.test(key)) continue;
+    const whole = tagsFor(key);
+    const tags = whole.length ? whole : key.split('_').flatMap(tagsFor);
+    for (const a of tags.length ? tags : [key]) out.add(a);
   }
   return [...out];
 }
+
+/** Allergies the menu data says nothing about, so no dish can be checked for them. */
+export const untrackedAllergens = (allergens: string[]) => allergens.filter((a) => !TAGS.includes(a));
+
+/** True if a reply tells the user that an order went through. Questions and denials do not count. */
+export const claimsPlaced = (reply: string) =>
+  (reply.match(/[^.?!\n]+[.?!]?/g) ?? []).some((s) =>
+    !/\?|\bnot\b|n't|\bnahi/i.test(s)
+    && /\border(ed)?\b.*\b(placed|confirmed|complete|on its way)\b|\b(placed|confirmed)\b.*\border\b|\border\b.*\b(ho gay[ai]|ho chuk[ai]|kar diya)\b/i.test(s));
 
 export function normalizeDiet(input: unknown): Diet | null {
   const key = String(input ?? '').trim().toLowerCase().replace(/[\s_-]+/g, '');

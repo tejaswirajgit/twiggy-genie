@@ -7,7 +7,7 @@ delete process.env.DATABASE_URL;
 import { authenticate, createUser, issueToken, logIn, signUp } from '../lib/auth';
 import * as shop from '../lib/commerce';
 import { q } from '../lib/db';
-import { dishBlocks, normalizeAllergens, sanitizeDescription, spendingLimit } from '../lib/guardrails';
+import { claimsPlaced, dishBlocks, normalizeAllergens, sanitizeDescription, spendingLimit } from '../lib/guardrails';
 import { statusAt } from '../lib/simulator';
 
 const restaurants = JSON.parse(readFileSync('data/restaurants.json', 'utf8'));
@@ -47,6 +47,24 @@ test('a spending limit lasts until the user changes or lifts it', () => {
   assert.equal(chat('under 150', 'Nothing fits.', 'no limit then'), null);
   assert.equal(chat('order 10 paneer biryanis, within 30 minutes'), null);
   assert.equal(chat('something spicy under 300 that arrives in 30 minutes'), 300);
+});
+
+test('allergies are understood however they are written, and never dropped', () => {
+  const same = (words: string[], tag: string) => words.forEach((w) => assert.deepEqual(normalizeAllergens([w]), [tag], w));
+  same(['Peanuts', 'ground nut', 'peanut butter', 'moongphali'], 'peanut');
+  same(['tree nuts', 'Cashews', 'kaju', 'walnuts', 'pistachio'], 'tree_nut');
+  same(['milk products', 'paneer', 'ghee', 'cheese', 'Lactose'], 'dairy');
+  same(['shell fish', 'shrimps', 'prawns', 'lobster'], 'shellfish');
+  same(['soy sauce', 'soybeans'], 'soy');
+  assert.deepEqual(normalizeAllergens('peanut, dairy and eggs'), ['peanut', 'dairy', 'egg']);
+  assert.deepEqual(normalizeAllergens(['none']), []);
+  assert.deepEqual(normalizeAllergens(['sesame']), ['sesame']);
+  assert.throws(() => normalizeAllergens({ a: 'peanut' }), code('INVALID_ALLERGENS'));
+});
+
+test('a claim that an order was placed is recognised', () => {
+  for (const s of ['Your order for 20 Masala Dosa has been placed successfully.', 'Done! Order confirmed.', 'Aapka order place ho gaya hai.']) assert.ok(claimsPlaced(s), s);
+  for (const s of ['Should I place the order?', 'Your order has not been placed yet.', 'Shall I get this order placed?', 'Order place nahi hua.', '1 Dosa, total ₹90. Shall I order it?']) assert.ok(!claimsPlaced(s), s);
 });
 
 test('order status follows the clock', () => {
@@ -110,6 +128,16 @@ test('place_order needs a valid, unexpired, unused confirmation for this exact c
   assert.equal(tries.filter((t) => t.status === 'fulfilled').length, 1); // a double click places one order
   assert.equal((await shop.listOrders(u)).length, 1);
   assert.equal((await shop.viewCart(u)).items.length, 0);
+});
+
+test('two previews of one cart, confirmed together, make one order', async () => {
+  const u = await user();
+  const d = dishes.find((x) => restaurants.find((r: any) => r.id === x.restaurant_id && r.is_open && r.city === 'Bengaluru') && x.price < 1000);
+  await shop.addToCart(u, { dish_id: d.id });
+  const previews = [await shop.previewOrder(u), await shop.previewOrder(u)];
+  const results = await Promise.allSettled(previews.map((p) => shop.placeOrder(u, p.confirmation_id)));
+  assert.equal(results.filter((r) => r.status === 'fulfilled').length, 1);
+  assert.equal((await shop.listOrders(u)).length, 1);
 });
 
 test('above ₹2,000 the first place_order is always refused', async () => {
