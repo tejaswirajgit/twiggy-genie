@@ -50,6 +50,9 @@ export default function Genie() {
   const [listening, setListening] = useState(false);
   const log = useRef<HTMLDivElement>(null);
   const tracking = useRef('');
+  const recognition = useRef<any>(null);
+  const latestSend = useRef(send); // speech ends seconds after it starts, and by then the chat may have changed
+  latestSend.current = send;
 
   const refreshCart = () => api('/api/cart').then(setCart).catch(() => {});
 
@@ -76,7 +79,7 @@ export default function Genie() {
     };
   }
 
-  async function send(text: string) {
+  async function send(text: string, aloud = voice) {
     if (!text.trim() || busy) return;
     const history = [...messages, { role: 'user' as const, content: text }];
     let reply: Message = { role: 'assistant', content: '', steps: [] };
@@ -116,18 +119,35 @@ export default function Genie() {
           }
         }
       }
-      if (voice && reply.content) speechSynthesis.speak(Object.assign(new SpeechSynthesisUtterance(reply.content), { lang: 'en-IN' }));
+      if (aloud && reply.content) speechSynthesis.speak(Object.assign(new SpeechSynthesisUtterance(reply.content), { lang: 'en-IN' }));
     } catch (err) { update({ error: (err as Error).message }); }
     setBusy(false);
   }
 
+  /** Listens through short pauses, shows the words as they come, and sends after a silence or a second press. */
   function listen() {
+    if (listening) { recognition.current?.stop(); return; }
     const Recognition = (window as any).SpeechRecognition ?? (window as any).webkitSpeechRecognition;
     if (!Recognition) { alert('Voice input needs Chrome or Edge.'); return; }
     const r = new Recognition();
     r.lang = 'en-IN'; // also understands Hinglish
-    r.onresult = (e: any) => { setVoice(true); send(e.results[0][0].transcript); };
-    r.onend = () => setListening(false);
+    r.interimResults = true;
+    r.continuous = !/Android/i.test(navigator.userAgent); // Chrome on Android repeats words in this mode
+    let heard = '';
+    let silence: ReturnType<typeof setTimeout>;
+    r.onresult = (e: any) => {
+      heard = Array.from(e.results, (x: any) => x[0].transcript.trim()).join(' ');
+      setInput(heard);
+      clearTimeout(silence);
+      silence = setTimeout(() => r.stop(), 2500);
+    };
+    r.onerror = (e: any) => { if (e.error === 'not-allowed') alert('Allow the microphone for this site to use voice.'); };
+    r.onend = () => {
+      clearTimeout(silence);
+      setListening(false);
+      if (heard) { setVoice(true); latestSend.current(heard, true); }
+    };
+    recognition.current = r;
     speechSynthesis.cancel();
     setListening(true);
     r.start();
@@ -181,7 +201,7 @@ export default function Genie() {
           </div>
           <form className="composer" onSubmit={(e: FormEvent) => { e.preventDefault(); send(input); }}>
             <input value={input} onChange={(e) => setInput(e.target.value)} placeholder="Ask Genie for food" aria-label="Message to Genie" maxLength={2000} autoFocus />
-            <button type="button" className={`quiet ${listening ? 'on' : ''}`} onClick={listen} disabled={busy || listening}>{listening ? 'Listening' : 'Speak'}</button>
+            <button type="button" className={`quiet ${listening ? 'on' : ''}`} onClick={listen} disabled={busy}>{listening ? 'Stop and send' : 'Speak'}</button>
             <button className="primary" disabled={busy || !input.trim()}>Send</button>
           </form>
         </main>
