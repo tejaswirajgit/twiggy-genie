@@ -90,6 +90,7 @@ Refusals come back as `isError` with a stable code, for example `ALLERGEN_BLOCKE
 | G2 | "Your usual" from past orders | Done, basic: the top dishes are given to Genie |
 | G3 | Live order status in the chat (SSE) | Done |
 | Bonus | Hinglish, hands-free voice conversation (Chrome or Edge), time-of-day suggestions | Done |
+| Extra | Dish cards and full menu before ordering, with spice level and allergens shown and read aloud from the dataset, not from the model | Done |
 | Bonus | Group orders, weather | Not built |
 
 ## Evals

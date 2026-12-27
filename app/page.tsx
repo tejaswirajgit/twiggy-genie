@@ -1,13 +1,16 @@
 'use client';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import type { GenieEvent } from '@/lib/agent';
-import type { previewOrder, trackOrder, viewCart } from '@/lib/commerce';
+import type { getMenu, previewOrder, trackOrder, viewCart } from '@/lib/commerce';
 import { mealSlot } from '@/lib/meal';
 import { api } from './profile-fields';
 
 type Cart = Awaited<ReturnType<typeof viewCart>>;
 type Order = Awaited<ReturnType<typeof trackOrder>>;
 type Preview = Awaited<ReturnType<typeof previewOrder>>;
+type Menu = Awaited<ReturnType<typeof getMenu>>;
+type Dish = Menu['dishes'][number];
+type Place = { id: string; name: string };
 type Step = { id: string; name: string; args: any; result?: any };
 type Message = { role: 'user' | 'assistant' | 'status'; content: string; steps?: Step[]; preview?: Preview; error?: string };
 
@@ -38,6 +41,39 @@ const Lines = ({ items }: { items: { dish_id: string; name: string; quantity: nu
   <ul className="lines">{items.map((i) => <li key={i.dish_id}><span>{i.quantity} × {i.name}</span><span>₹{i.line_total}</span></li>)}</ul>
 );
 
+// Everything about a dish comes from the menu data, never from the model's words.
+const contains = (allergens: string[]) => (allergens.length ? `Contains ${allergens.map((a) => a.replace('_', ' ')).join(', ')}` : 'No allergens listed');
+const VEG: Record<string, string> = { veg: 'Veg', egg: 'Egg', nonveg: 'Non-veg' };
+
+function DishList({ dishes, onAdd, disabled }: { dishes: { dish: Dish; place: Place }[]; onAdd: (d: Dish, p: Place) => void; disabled: boolean }) {
+  return (
+    <ul className="dishes">{dishes.map(({ dish: d, place }) => (
+      <li key={d.id}>
+        <span><strong>{d.name}</strong><br />
+          <span className="muted">{place.name}, {d.eta_minutes} min<br />{VEG[d.veg_type]}, spice {d.spice_level}/5. {contains(d.allergens)}</span>
+        </span>
+        <span className="buy">₹{d.price}<button className="quiet" disabled={disabled} aria-label={`Add ${d.name}`} onClick={() => onAdd(d, place)}>Add</button></span>
+      </li>
+    ))}</ul>
+  );
+}
+
+/** The dishes behind a reply: what Genie's last search or menu call returned and this user can order. */
+function found(steps: Step[] = []) {
+  const r = steps.findLast((s) => (s.name === 'search_restaurants' && s.result?.restaurants?.length) || (s.name === 'get_menu' && s.result?.dishes))?.result;
+  const all: { dish: Dish; place: Place }[] = !r ? []
+    : r.dishes ? r.dishes.map((dish: Dish) => ({ dish, place: r.restaurant }))
+    : r.restaurants.flatMap((x: any) => x.matching_dishes.slice(0, 2).map((dish: Dish) => ({ dish, place: x })));
+  const dishes = all.filter((x) => x.dish.orderable).slice(0, 6);
+  return { dishes, places: [...new Map(dishes.map((x) => [x.place.id, x.place])).values()] };
+}
+
+/** Read out after a preview, so someone who is only listening hears the allergens too. */
+function spokenDetails(p: Preview) {
+  const allergens = [...new Set(p.items.flatMap((i) => i.allergens))];
+  return ` ${allergens.length ? `The menu says it contains ${allergens.join(', ').replaceAll('_', ' ')}.` : 'The menu lists no allergens.'} Spice level ${Math.max(...p.items.map((i) => i.spice_level))} out of 5. You can say yes, make it for two, or less spicy.`;
+}
+
 // Browsers default to an old robotic voice. Best first: Edge's natural voices, then Chrome's online ones.
 const VOICES = {
   'en-IN': [/Neerja.*Natural/, /Natural.*\(India\)/, /Google UK English Female/, /Natural.*English/],
@@ -47,7 +83,7 @@ function speakAloud(text: string, done = () => {}) {
   const lang = /[\u0900-\u097F]/.test(text) ? 'hi-IN' : 'en-IN';
   const all = speechSynthesis.getVoices();
   const voice = VOICES[lang].map((name) => all.find((v) => name.test(v.name))).find(Boolean);
-  const words = new SpeechSynthesisUtterance(text.replace(/₹\s?([\d,]+)/g, lang === 'hi-IN' ? '$1 रुपये' : '$1 rupees'));
+  const words = new SpeechSynthesisUtterance(text.replace(/₹\s?(\d+(?:,\d+)*)/g, lang === 'hi-IN' ? '$1 रुपये' : '$1 rupees'));
   words.lang = voice?.lang ?? lang;
   if (voice) words.voice = voice;
   // Chrome sometimes never reports the end of an online voice, so a generous timer backs it up.
@@ -62,6 +98,8 @@ export default function Genie() {
   const [messages, setMessages] = useState<Message[]>([]);
   const [cart, setCart] = useState<Cart | null>(null);
   const [order, setOrder] = useState<Order | null>(null);
+  const [menu, setMenu] = useState<Menu | null>(null);
+  const menuBox = useRef<HTMLDialogElement>(null);
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
   const [voice, setVoice] = useState(false); // read replies aloud
@@ -149,7 +187,7 @@ export default function Genie() {
       const mine = turn.current;
       setPhase('speaking');
       // The short wait keeps the microphone from catching the end of Genie's own voice.
-      speakAloud(reply.content || reply.error || '', () => setTimeout(() => { if (talking.current && turn.current === mine) listen(); }, 300));
+      speakAloud((reply.content || reply.error || '') + (reply.preview ? spokenDetails(reply.preview) : ''), () => setTimeout(() => { if (talking.current && turn.current === mine) listen(); }, 300));
     } else if (voice && reply.content) speakAloud(reply.content);
   }
 
@@ -205,6 +243,12 @@ export default function Genie() {
     r.start();
   }
 
+  function add(d: Dish, place: Place) {
+    const other = cart?.restaurant && cart.restaurant.id !== place.id;
+    if (other && !confirm(`Your cart has items from ${cart.restaurant!.name}. Start a new cart with ${place.name}?`)) return;
+    api('/api/cart', 'POST', { dish_id: d.id, replace_cart: !!other }).then(setCart).catch((e) => alert(e.message));
+  }
+  const openMenu = (place: Place) => api(`/api/restaurants/${place.id}/menu`).then((m) => { setMenu(m); menuBox.current?.showModal(); }).catch((e) => alert(e.message));
   const changeQuantity = (dish_id: string, quantity: number) => api('/api/cart', 'PATCH', { dish_id, quantity }).then(setCart).catch(refreshCart);
 
   if (!ready) return <main className="sheet"><p className="muted">Loading…</p></main>;
@@ -231,7 +275,7 @@ export default function Genie() {
             )}
             {messages.map((m, i) => m.role === 'user' ? <div className="me" key={i}><p>{m.content}</p></div>
               : m.role === 'status' ? <p className="status" key={i}>{m.content}</p>
-              : (
+              : (({ dishes, places }) => (
                 <div className="genie" key={i}>
                   {!!m.steps?.length && <Trace steps={m.steps} running={busy && m === last} />}
                   {m.content ? <p className="say">{m.content.replaceAll('**', '')}</p> : busy && m === last && <p className="muted">Thinking…</p>}
@@ -239,17 +283,28 @@ export default function Genie() {
                     <div className="preview">
                       <strong>{m.preview.restaurant?.name}</strong>
                       <Lines items={m.preview.items} />
+                      <p className="muted">{m.preview.items.map((x) => `${x.name}: ${VEG[x.veg_type]}, spice ${x.spice_level}/5. ${contains(x.allergens)}.`).join(' ')}</p>
                       <div className="total"><span>Total</span><span>₹{m.preview.total}</span></div>
                       <p className="muted">About {m.preview.eta_minutes} minutes to {m.preview.delivery_address}</p>
                       {m === last && !busy && <div className="actions">
                         <button className="primary" onClick={() => send('Yes, place the order')}>Yes, place the order</button>
                         <button className="quiet" onClick={() => send('No, do not place it')}>Not now</button>
                       </div>}
+                      {m === last && !busy && <div className="actions" aria-label="Change it">
+                        {['Make it for 2 people', 'Something less spicy', 'Something more spicy'].map((t) => <button key={t} className="quiet small" onClick={() => send(t)}>{t}</button>)}
+                      </div>}
                     </div>
+                  )}
+                  {!!dishes.length && !(busy && m === last) && (
+                    <details className="found" open={m === last && !m.preview}>
+                      <summary>{m.preview ? 'Other options and full menu' : 'Dishes you can order'}</summary>
+                      <DishList dishes={dishes} onAdd={add} disabled={busy} />
+                      <div className="actions">{places.map((x) => <button key={x.id} className="quiet small" onClick={() => openMenu(x)}>Full menu: {x.name}</button>)}</div>
+                    </details>
                   )}
                   {m.error && <p className="error" role="alert">{m.error}</p>}
                 </div>
-              ))}
+              ))(found(m.steps)))}
           </div>
           <form className="composer" onSubmit={(e: FormEvent) => { e.preventDefault(); send(input); }}>
             <input value={input} onChange={(e) => setInput(e.target.value)} placeholder={{ off: 'Ask Genie for food', listening: 'Listening, just talk', thinking: 'Genie is thinking', speaking: 'Genie is speaking' }[phase]} aria-label="Message to Genie" maxLength={2000} autoFocus />
@@ -291,6 +346,13 @@ export default function Genie() {
           )}
         </aside>
       </div>
+      <dialog className="menu" ref={menuBox} aria-label="Full menu">
+        {menu && <>
+          <div className="total"><h2>{menu.restaurant.name}</h2><button className="quiet small" onClick={() => menuBox.current?.close()}>Close</button></div>
+          <p className="muted">{menu.restaurant.cuisine}, rated {menu.restaurant.rating}. {menu.dishes.filter((d) => !d.orderable).length} of {menu.dishes.length} dishes are left out because {menu.restaurant.is_open ? 'they do not fit your diet or allergies' : 'the restaurant is closed'}.</p>
+          <DishList dishes={menu.dishes.filter((d) => d.orderable).map((dish) => ({ dish, place: menu.restaurant }))} onAdd={add} disabled={busy} />
+        </>}
+      </dialog>
     </div>
   );
 }
