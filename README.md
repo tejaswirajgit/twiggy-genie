@@ -89,7 +89,7 @@ Refusals come back as `isError` with a stable code, for example `ALLERGEN_BLOCKE
 | G1 | Streaming replies with a tool-call trace | Done |
 | G2 | "Your usual" from past orders | Done, basic: the top dishes are given to Genie |
 | G3 | Live order status in the chat (SSE) | Done |
-| Bonus | Hinglish, voice in and out (Chrome or Edge), time-of-day suggestions | Done |
+| Bonus | Hinglish, hands-free voice conversation (Chrome or Edge), time-of-day suggestions | Done |
 | Bonus | Group orders, weather | Not built |
 
 ## Evals

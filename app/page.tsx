@@ -43,13 +43,16 @@ const VOICES = {
   'en-IN': [/Neerja.*Natural/, /Natural.*\(India\)/, /Google UK English Female/, /Natural.*English/],
   'hi-IN': [/Natural.*Hindi/, /Google हिन्दी/],
 };
-function speakAloud(text: string) {
+function speakAloud(text: string, done = () => {}) {
   const lang = /[\u0900-\u097F]/.test(text) ? 'hi-IN' : 'en-IN';
   const all = speechSynthesis.getVoices();
   const voice = VOICES[lang].map((name) => all.find((v) => name.test(v.name))).find(Boolean);
   const words = new SpeechSynthesisUtterance(text.replace(/₹\s?([\d,]+)/g, lang === 'hi-IN' ? '$1 रुपये' : '$1 rupees'));
   words.lang = voice?.lang ?? lang;
   if (voice) words.voice = voice;
+  // Chrome sometimes never reports the end of an online voice, so a generous timer backs it up.
+  const timer = setTimeout(done, 5000 + words.text.length * 120);
+  words.onend = words.onerror = () => { clearTimeout(timer); done(); };
   speechSynthesis.speak(words);
 }
 
@@ -62,10 +65,12 @@ export default function Genie() {
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
   const [voice, setVoice] = useState(false); // read replies aloud
-  const [listening, setListening] = useState(false);
+  const [phase, setPhase] = useState<'off' | 'listening' | 'thinking' | 'speaking'>('off'); // of the hands-free conversation
   const log = useRef<HTMLDivElement>(null);
   const tracking = useRef('');
   const recognition = useRef<any>(null);
+  const talking = useRef(false); // hands-free: listen, answer aloud, listen again
+  const turn = useRef(0); // speech events of an earlier turn arrive late and are ignored
   const latestSend = useRef(send); // speech ends seconds after it starts, and by then the chat may have changed
   latestSend.current = send;
 
@@ -76,6 +81,7 @@ export default function Genie() {
     window.speechSynthesis?.getVoices(); // the list loads in the background, so ask early
     refreshCart();
     api('/api/orders').then(([latest]) => latest && follow(latest, false)).catch(() => {});
+    return endTalk;
   }, []);
   useEffect(() => { log.current?.scrollTo({ top: log.current.scrollHeight }); }, [messages]);
 
@@ -95,8 +101,10 @@ export default function Genie() {
     };
   }
 
-  async function send(text: string, aloud = voice) {
+  async function send(text: string) {
     if (!text.trim() || busy) return;
+    hush();
+    if (talking.current) setPhase('thinking');
     const history = [...messages, { role: 'user' as const, content: text }];
     let reply: Message = { role: 'assistant', content: '', steps: [] };
     // Status lines can arrive mid-reply, so the reply is found by identity, not by position.
@@ -135,37 +143,65 @@ export default function Genie() {
           }
         }
       }
-      if (aloud && reply.content) speakAloud(reply.content);
     } catch (err) { update({ error: (err as Error).message }); }
     setBusy(false);
+    if (talking.current) {
+      const mine = turn.current;
+      setPhase('speaking');
+      // The short wait keeps the microphone from catching the end of Genie's own voice.
+      speakAloud(reply.content || reply.error || '', () => setTimeout(() => { if (talking.current && turn.current === mine) listen(); }, 300));
+    } else if (voice && reply.content) speakAloud(reply.content);
   }
 
-  /** Listens through short pauses, shows the words as they come, and sends after a silence or a second press. */
-  function listen() {
-    if (listening) { recognition.current?.stop(); return; }
-    const Recognition = (window as any).SpeechRecognition ?? (window as any).webkitSpeechRecognition;
-    if (!Recognition) { alert('Voice input needs Chrome or Edge.'); return; }
-    const r = new Recognition();
+  /** Stops the microphone and Genie's voice, and makes their late events void. */
+  function hush() {
+    turn.current++;
+    recognition.current?.abort();
+    window.speechSynthesis?.cancel();
+  }
+
+  function endTalk() {
+    talking.current = false;
+    hush();
+    setPhase('off');
+  }
+
+  /** One button: start the conversation, interrupt Genie while it speaks, otherwise end it. */
+  function talk() {
+    if (phase === 'speaking') { hush(); listen(); return; }
+    if (phase !== 'off') { endTalk(); return; }
+    if (!((window as any).SpeechRecognition ?? (window as any).webkitSpeechRecognition)) { alert('Voice needs Chrome or Edge.'); return; }
+    talking.current = true;
+    hush();
+    listen();
+  }
+
+  /** Listens through short pauses, shows the words as they come, and sends them after a silence. */
+  function listen(attempt = 1) {
+    const mine = turn.current;
+    const r = new ((window as any).SpeechRecognition ?? (window as any).webkitSpeechRecognition)();
     r.lang = 'en-IN'; // also understands Hinglish
     r.interimResults = true;
     r.continuous = !/Android/i.test(navigator.userAgent); // Chrome on Android repeats words in this mode
     let heard = '';
     let silence: ReturnType<typeof setTimeout>;
     r.onresult = (e: any) => {
+      if (turn.current !== mine) return;
       heard = Array.from(e.results, (x: any) => x[0].transcript.trim()).join(' ');
       setInput(heard);
       clearTimeout(silence);
       silence = setTimeout(() => r.stop(), 1500);
     };
-    r.onerror = (e: any) => { if (e.error === 'not-allowed') alert('Allow the microphone for this site to use voice.'); };
+    r.onerror = (e: any) => { if (e.error === 'not-allowed') { endTalk(); alert('Allow the microphone for this site to use voice.'); } };
     r.onend = () => {
       clearTimeout(silence);
-      setListening(false);
-      if (heard) { setVoice(true); latestSend.current(heard, true); }
+      if (turn.current !== mine) return;
+      if (heard) latestSend.current(heard);
+      else if (attempt < 4) listen(attempt + 1); // the browser gives up after a few quiet seconds
+      else endTalk();
     };
     recognition.current = r;
-    speechSynthesis.cancel();
-    setListening(true);
+    setPhase('listening');
     r.start();
   }
 
@@ -179,7 +215,7 @@ export default function Genie() {
     <div className="app">
       <header className="bar">
         <h1>Twiggy <span>Genie</span></h1>
-        <button aria-pressed={voice} onClick={() => { if (voice) speechSynthesis.cancel(); setVoice(!voice); }}>{voice ? 'Voice on' : 'Voice off'}</button>
+        <button aria-pressed={voice} onClick={() => { if (voice) speechSynthesis.cancel(); setVoice(!voice); }}>{voice ? 'Read aloud: on' : 'Read aloud: off'}</button>
         <a href="/profile">Profile</a>
         <button onClick={() => api('/api/auth/logout', 'POST').then(() => { location.href = '/login'; })}>Log out</button>
       </header>
@@ -216,8 +252,8 @@ export default function Genie() {
               ))}
           </div>
           <form className="composer" onSubmit={(e: FormEvent) => { e.preventDefault(); send(input); }}>
-            <input value={input} onChange={(e) => setInput(e.target.value)} placeholder="Ask Genie for food" aria-label="Message to Genie" maxLength={2000} autoFocus />
-            <button type="button" className={`quiet ${listening ? 'on' : ''}`} onClick={listen} disabled={busy}>{listening ? 'Stop and send' : 'Speak'}</button>
+            <input value={input} onChange={(e) => setInput(e.target.value)} placeholder={{ off: 'Ask Genie for food', listening: 'Listening, just talk', thinking: 'Genie is thinking', speaking: 'Genie is speaking' }[phase]} aria-label="Message to Genie" maxLength={2000} autoFocus />
+            <button type="button" className={`quiet ${phase !== 'off' ? 'on' : ''}`} onClick={talk} disabled={busy && phase === 'off'}>{phase === 'off' ? 'Speak' : phase === 'speaking' ? 'Interrupt' : 'End voice'}</button>
             <button className="primary" disabled={busy || !input.trim()}>Send</button>
           </form>
         </main>
