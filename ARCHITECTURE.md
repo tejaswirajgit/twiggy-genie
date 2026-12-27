@@ -60,6 +60,9 @@ A model could call `preview_order` and `place_order` in the same turn. At the st
 ### Above ₹2,000
 The first `place_order` is always refused and recorded, even if the client sends `reconfirmed=true`. Only a second call goes through. Genie also requires a new user message between the two.
 
+### "Under ₹150" has to last the whole chat
+The eval caught Genie forgetting a limit: asked for a dessert under ₹150 in a city with no desserts, it later offered and ordered a ₹272 dish. A prompt rule did not fix it (₹270 on the next run). Now `spendingLimit()` reads the limit from the user's own messages, and the app adds it to every search and preview, whatever the model sends. The limit ends when the user gives a new one, lifts it, or says yes to raising it. It uses English and Hinglish patterns, so unusual wording can be missed. MCP clients can pass `max_total` to `preview_order` for the same check.
+
 ### Ask or act
 The model decides, using one rule: act if the message contains something to search with (dish, cuisine, restaurant, taste, meal, price), otherwise ask one question. Profile, cart, pending preview and past favourites are read from the database and put in the prompt every turn, so "make it two" with an empty cart is visibly unanswerable. A wrong decision is annoying but not unsafe, because the rules are in code.
 
@@ -84,4 +87,4 @@ Status is calculated from `placed_at`, so there is no background job to fail on 
 - **Tokens cannot be revoked one by one.** They are signed and last 45 days. Changing `AUTH_SECRET` revokes all of them.
 - **Search filters in memory** after loading one city (500 dishes). That is fine at this size and would move into SQL for a larger catalogue.
 - **Bearer token, not OAuth.** It matches the brief. Clients that only support OAuth cannot connect directly.
-- **Free LLM tier.** If the main model is overloaded or rate-limited, the same call goes to a second and then a third model (the free limit is 15 requests a minute per model). Each user has a daily message limit.
+- **Free LLM tier.** If the main model is overloaded or rate-limited, the same call goes to a second and then a third model (free limits: 15 requests a minute per model, and 500, 500 and 20 a day). That is roughly 350 chat messages a day for the whole app. When all three refuse, the app waits as long as Google asks and tries once more, so a reply can take about a minute under load. Each user has a daily message limit. The MCP server uses no LLM and is not affected.
