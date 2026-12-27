@@ -4,6 +4,7 @@ import test from 'node:test';
 import { readFileSync } from 'node:fs';
 
 delete process.env.DATABASE_URL;
+import { DRINKS } from '../lib/agent';
 import { authenticate, createUser, issueToken, logIn, signUp } from '../lib/auth';
 import * as shop from '../lib/commerce';
 import { q } from '../lib/db';
@@ -72,6 +73,12 @@ test('an allergy mentioned in chat is picked up', () => {
   assert.deepEqual(said('mujhe peanut se allergy hai'), ['peanut']);
   assert.deepEqual(said('chinese food, I am allergic to soy'), ['soy']);
   assert.deepEqual(said('I want prawn curry', 'egg fried rice please', 'I am not allergic to milk', 'no problem, paneer tikka', 'no wait, cancel that'), []);
+});
+
+test('the catalogue has no drinks, and no eval request mentions one', () => {
+  assert.deepEqual(dishes.filter((d) => DRINKS.test(d.name)), []);
+  assert.deepEqual(JSON.parse(readFileSync('data/intents.json', 'utf8')).filter((i: any) => DRINKS.test(i.text)), []);
+  assert.ok(DRINKS.test('can I add Coca-Cola with that') && DRINKS.test('something for drinks'));
 });
 
 test('a claim that an order was placed is recognised', () => {

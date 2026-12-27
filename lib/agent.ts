@@ -63,6 +63,9 @@ export function replyLanguage(text: string) {
   return hits.size ? 'natural Hinglish in Roman script' : 'the same language as the user\'s latest message, which is English unless it clearly is not';
 }
 
+// The catalogue has no drinks (a test checks that), so Genie is told when it matters instead of sending people to look elsewhere.
+export const DRINKS = /\b(drinks?|beverages?|coca[- ]?cola|coke|pepsi|sprite|soda|juice|lassi|chai|tea|coffee|(milk)?shakes?|smoothies?|buttermilk|chaas|water)\b/i;
+
 async function instructions(user: User, pending: Awaited<ReturnType<typeof pendingConfirmations>>, latest: string, limit: number | null) {
   const [cart, usual] = await Promise.all([viewCart(user), favourites(user)]);
   const time = new Date().toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit' });
@@ -74,7 +77,7 @@ Time: ${time} IST, ${mealSlot().name}
 Cart: ${cart.items.length ? JSON.stringify({ restaurant: cart.restaurant, items: cart.items.map((i) => ({ dish_id: i.dish_id, name: i.name, quantity: i.quantity, unit_price: i.unit_price, spice_level: i.spice_level })), total: cart.total }) : 'empty'}
 Preview waiting for the user's yes: ${pending[0] ? JSON.stringify({ confirmation_id: pending[0].id, total: pending[0].total, second_yes_needed: pending[0].reconfirm_asked }) : 'none'}
 Spending limit the user set in this chat: ${limit ? `₹${limit}. Searches and previews above it are refused by the app. If nothing fits, say so and ask whether to raise the limit.` : 'none'}
-Past favourites: ${usual.length ? JSON.stringify(usual) : 'none'}
+Past favourites: ${usual.length ? JSON.stringify(usual) : 'none'}${DRINKS.test(latest) ? '\nDrinks: no restaurant on Twiggy sells any drink. Say so plainly, do not search for drinks or suggest looking elsewhere for them, and carry on with the food.' : ''}
 
 ASK OR ACT
 - Act when the message names a dish, cuisine, restaurant, taste, meal, diet or price you can search with. Never ask about anything in the state above.
