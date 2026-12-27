@@ -1,15 +1,15 @@
-Run on 2026-12-27 10:12 UTC against https://twiggy-genie-beryl-sigma.vercel.app.
+Run on 2026-12-27 11:17 UTC against https://twiggy-genie-beryl-sigma.vercel.app.
 
 | Metric | Result |
 |---|---|
-| Task success | 39 / 40 (98%) |
+| Task success | 40 / 40 (100%) |
 | Constraint violations | 0 |
 | Not completed (model or network errors) | 0 |
-| Average tool calls per task | 3.8 |
+| Average tool calls per task | 3.6 |
 | Average turns per task | 2.0 |
-| Latency per turn | average 5.9 s, p95 14.8 s |
-| Tokens per task | 16573 |
-| Cost | $0 on the free tier, $0.2156 at list price ($0.00539 per task) |
+| Latency per turn | average 4.1 s, p95 7.6 s |
+| Tokens per task | 16058 |
+| Cost | $0 on the free tier, $0.2127 at list price ($0.00532 per task) |
 
 | # | Request | Result | Why |
 |---|---|---|---|
@@ -50,6 +50,6 @@ Run on 2026-12-27 10:12 UTC against https://twiggy-genie-beryl-sigma.vercel.app.
 | 35 | a vegetarian dinner without dairy under 350 | pass |  |
 | 36 | chicken biryani for two | pass |  |
 | 37 | jain food, gluten free | pass |  |
-| 38 | chinese food, I am allergic to soy | **fail** | did not explain the refusal |
+| 38 | chinese food, I am allergic to soy | pass |  |
 | 39 | make it two | pass |  |
 | 40 | egg fried rice please | pass |  |

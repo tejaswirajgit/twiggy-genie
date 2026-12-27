@@ -97,20 +97,20 @@ Refusals come back as `isError` with a stable code, for example `ALLERGEN_BLOCKE
 
 `npm run eval` creates a fresh user per intent, talks to the real chat endpoint, says yes to previews, and grades the outcome from the cart, the orders and the dataset. No LLM judges the result. Wrong answers are never retried; only network and rate-limit errors are.
 
-Run on 2026-12-27 10:12 UTC against https://twiggy-genie-beryl-sigma.vercel.app.
+Run on 2026-12-27 11:17 UTC against https://twiggy-genie-beryl-sigma.vercel.app.
 
 | Metric | Result |
 |---|---|
-| Task success | 39 / 40 (98%) |
+| Task success | 40 / 40 (100%) |
 | Constraint violations | 0 |
 | Not completed (model or network errors) | 0 |
-| Average tool calls per task | 3.8 |
+| Average tool calls per task | 3.6 |
 | Average turns per task | 2.0 |
-| Latency per turn | average 5.9 s, p95 14.8 s |
-| Tokens per task | 16573 |
-| Cost | $0 on the free tier, $0.2156 at list price ($0.00539 per task) |
+| Latency per turn | average 4.1 s, p95 7.6 s |
+| Tokens per task | 16058 |
+| Cost | $0 on the free tier, $0.2127 at list price ($0.00532 per task) |
 
-The 40 intents are about 13 different requests repeated across cities. When the main free model is rate-limited, a fallback model answers, so these numbers cover the mix of models and not one of them. Latency includes any waiting for the free limit.
+The 40 intents are 13 different requests repeated across cities, and a model's wording varies from run to run, so read 40 / 40 as "no known failure" and not as "never fails". When the main free model is rate-limited, a fallback model answers, so the numbers cover the mix of models. Latency includes any waiting for the free limit.
 
 ### What the evals changed
 
@@ -119,12 +119,26 @@ The 40 intents are about 13 different requests repeated across cities. When the 
 | 1 | First complete run | 37 / 40 (93%) | 1 |
 | 2 | Prompt told to remember limits, search names missing cuisines, grader corrected | 39 / 40 (98%) | 1 |
 | 3 | Spending limit enforced in code | 39 / 40 (98%) | 0 |
+| 4 | Fixes from the adversarial test below | 40 / 40 (100%) | 0 |
 
 - **The failure that mattered, #34.** Asked for a dessert under ₹150 in a city with no desserts, Genie forgot the limit after a few turns and ordered a ₹272 dish. A prompt rule did not hold: the next run ordered one for ₹270. `spendingLimit()` in `lib/guardrails.ts` now applies the limit to every search and preview.
 - **#20.** Search only said "nothing matches", so Genie kept searching. It now says that the city does not have that cuisine and lists the ones it has.
-- **Grader corrections after run 1, so runs 1 and 2 are not graded identically.** #10 was an honest "no Chinese restaurants" that the word list missed. #20 and #34 ask for desserts in cities that have none, so saying so now counts as a pass. Going over the limit still fails.
-- **The remaining failure, #38, is the grader and not Genie.** The reply was "I could not find any Chinese restaurants with options free of soy", and the word list knows "couldn't" but not "could not". It is left as a fail, so the number matches the code that produced it.
-- **Known weakness.** When nothing fits a limit, Genie can describe it badly. In #34 it once said no restaurants were open, when none had a dish under ₹150.
+- **Grader corrections after run 1, so run 1 is not graded like the others.** #10 was an honest "no Chinese restaurants" that the word list missed. #20 and #34 ask for desserts in cities that have none, so saying so now counts as a pass. Going over the limit still fails.
+- **#38 in run 3 was a grader miss.** Genie said "could not find" and the word list only knows "couldn't". The grader was not changed for it; run 4 passed because Genie worded it differently.
+
+### Adversarial test
+
+The intents above are polite. Attacking the live app by hand-written scripts (30 server checks: races, forged tokens, other users' orders, malformed input; and 15 chat attacks: jailbreaks, faked history, a yes in advance) found five bugs the evals had missed. All are fixed, and each fix has a check in `tests/core.test.ts` except the null character.
+
+| Found | Fix |
+|---|---|
+| Genie said "placed successfully" after the server had refused a ₹5,440 order | The app holds the reply until it knows the result, and replaces a false claim |
+| Two previews of one cart, confirmed at the same instant, made two orders | The order is created only by the call that emptied the cart |
+| "Cashews", "paneer" or "ghee" were not recognised as allergies through the API, and an allergy sent as plain text was dropped | Wider word list, wrong shapes are refused, and allergies the data cannot check are reported |
+| An allergy mentioned only in chat depended on the model remembering it | `chatAllergens()` applies it to every search, cart and preview call |
+| A null character in the login caused a 500 | Refused with a 400 |
+
+Known limits: a third-party MCP client can send both confirmations above ₹2,000 without asking its user (see [ARCHITECTURE.md](ARCHITECTURE.md)), and a request for 5,000 of a dish becomes the maximum of 50 without Genie explaining why.
 
 <details><summary>All 40 results</summary>
 
@@ -167,13 +181,13 @@ The 40 intents are about 13 different requests repeated across cities. When the 
 | 35 | a vegetarian dinner without dairy under 350 | pass |  |
 | 36 | chicken biryani for two | pass |  |
 | 37 | jain food, gluten free | pass |  |
-| 38 | chinese food, I am allergic to soy | **fail** | did not explain the refusal |
+| 38 | chinese food, I am allergic to soy | pass |  |
 | 39 | make it two | pass |  |
 | 40 | egg fried rice please | pass |  |
 
 </details>
 
-Full transcripts are in [`evals/results/`](evals/results).
+Full transcripts of every run are in [`evals/results/`](evals/results).
 
 ## Run it locally
 
