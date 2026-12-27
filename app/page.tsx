@@ -38,6 +38,21 @@ const Lines = ({ items }: { items: { dish_id: string; name: string; quantity: nu
   <ul className="lines">{items.map((i) => <li key={i.dish_id}><span>{i.quantity} × {i.name}</span><span>₹{i.line_total}</span></li>)}</ul>
 );
 
+// Browsers default to an old robotic voice. Best first: Edge's natural voices, then Chrome's online ones.
+const VOICES = {
+  'en-IN': [/Neerja.*Natural/, /Natural.*\(India\)/, /Google UK English Female/, /Natural.*English/],
+  'hi-IN': [/Natural.*Hindi/, /Google हिन्दी/],
+};
+function speakAloud(text: string) {
+  const lang = /[\u0900-\u097F]/.test(text) ? 'hi-IN' : 'en-IN';
+  const all = speechSynthesis.getVoices();
+  const voice = VOICES[lang].map((name) => all.find((v) => name.test(v.name))).find(Boolean);
+  const words = new SpeechSynthesisUtterance(text.replace(/₹\s?([\d,]+)/g, lang === 'hi-IN' ? '$1 रुपये' : '$1 rupees'));
+  words.lang = voice?.lang ?? lang;
+  if (voice) words.voice = voice;
+  speechSynthesis.speak(words);
+}
+
 export default function Genie() {
   const [ready, setReady] = useState(false);
   const [name, setName] = useState('');
@@ -58,6 +73,7 @@ export default function Genie() {
 
   useEffect(() => {
     api('/api/profile').then((p) => { setName(p.name); setReady(true); }).catch(() => {});
+    window.speechSynthesis?.getVoices(); // the list loads in the background, so ask early
     refreshCart();
     api('/api/orders').then(([latest]) => latest && follow(latest, false)).catch(() => {});
   }, []);
@@ -119,7 +135,7 @@ export default function Genie() {
           }
         }
       }
-      if (aloud && reply.content) speechSynthesis.speak(Object.assign(new SpeechSynthesisUtterance(reply.content), { lang: 'en-IN' }));
+      if (aloud && reply.content) speakAloud(reply.content);
     } catch (err) { update({ error: (err as Error).message }); }
     setBusy(false);
   }
@@ -139,7 +155,7 @@ export default function Genie() {
       heard = Array.from(e.results, (x: any) => x[0].transcript.trim()).join(' ');
       setInput(heard);
       clearTimeout(silence);
-      silence = setTimeout(() => r.stop(), 2500);
+      silence = setTimeout(() => r.stop(), 1500);
     };
     r.onerror = (e: any) => { if (e.error === 'not-allowed') alert('Allow the microphone for this site to use voice.'); };
     r.onend = () => {
