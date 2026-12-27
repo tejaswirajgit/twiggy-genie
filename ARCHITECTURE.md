@@ -55,7 +55,7 @@ A prompt can ask a model to wait for a yes, but a model can be talked out of it,
 Using the id, creating the order and emptying the cart are one SQL statement, so a double click creates one order. All guardrails run again at this point.
 
 ### Waiting for the yes, in Genie
-A model could call `preview_order` and `place_order` in the same turn. At the start of each turn Genie reads which previews already exist. `place_order` is only offered if there is one, and it refuses ids created during the current turn. So at least one user message always comes between the preview and the order.
+A model could call `preview_order` and `place_order` in the same turn. At the start of each turn Genie reads which previews already exist. `place_order` is only offered if there is one, and it refuses ids created during the current turn. A yes also counts only for the reply directly before it: if the user talks about something else, the older previews are ended. (In testing, a yes to a newly suggested dish had ordered the previous one.) So at least one user message always comes between the preview and the order.
 
 ### Above ₹2,000
 The first `place_order` is always refused and recorded, even if the client sends `reconfirmed=true`. Only a second call goes through. Genie also requires a new user message between the two. A third-party client that fires several calls at once can use up both steps without a person in between, although only one order is ever created. See the first trade-off below.

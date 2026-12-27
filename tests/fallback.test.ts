@@ -7,7 +7,7 @@ delete process.env.LLM_MODEL;
 process.env.GOOGLE_GENERATIVE_AI_API_KEY = 'fake';
 process.env.AUTH_SECRET ||= 'a-long-secret-used-only-in-this-test';
 
-test('Genie answers when one model refuses and the next one goes silent', async () => {
+test('Genie answers when a model refuses and the next goes silent, and an unanswered preview ends', async () => {
   const { createUser, issueToken } = await import('../lib/auth');
   const { runGenie } = await import('../lib/agent');
   const { POST } = await import('../app/mcp/route');
@@ -32,7 +32,17 @@ test('Genie answers when one model refuses and the next one goes silent', async 
       if (e.type === 'text') said += e.text;
     }
     assert.equal(said, 'Hello from gemini-3.1-flash-lite');
-    assert.deepEqual(tried, ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-3.1-flash-lite']);
+    // The same fake model, now chatting about something else while a preview waits: that preview must end.
+    const shop = await import('../lib/commerce');
+    const dish = (await shop.searchRestaurants(user, {})).restaurants.find((r) => r.is_open)!.matching_dishes[0];
+    await shop.addToCart(user, { dish_id: dish.id });
+    const old = await shop.previewOrder(user);
+    assert.equal((await shop.pendingConfirmations(user)).length, 1);
+    const seen = [...tried];
+    for await (const _ of runGenie({ user, token: await issueToken(user.id), origin: 'http://localhost', messages: [{ role: 'user', content: 'show me something else' }] }));
+    assert.equal((await shop.pendingConfirmations(user)).length, 0);
+    await assert.rejects(shop.placeOrder(user, old.confirmation_id), (e: any) => e.code === 'CONFIRMATION_EXPIRED');
+    assert.deepEqual(seen, ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-3.1-flash-lite']);
   } finally {
     globalThis.fetch = realFetch;
   }

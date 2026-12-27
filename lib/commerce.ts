@@ -239,6 +239,10 @@ export async function previewOrder(user: User, maxTotal?: number) {
   };
 }
 
+/** Ends previews that the conversation has moved past, so a later "yes" cannot be taken for them. */
+export const dropConfirmations = (user: User, ids: string[]) =>
+  q('UPDATE confirmations SET expires_at = now() WHERE user_id = $1 AND id::text = ANY($2::text[]) AND used_at IS NULL', [user.id, ids]);
+
 export async function placeOrder(user: User, confirmationId: string, reconfirmed = false) {
   const [c] = await q(
     `SELECT id, cart_hash, used_at, reconfirm_asked_at, expires_at <= now() AS expired FROM confirmations WHERE id::text = $1 AND user_id = $2`,

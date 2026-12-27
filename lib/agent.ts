@@ -6,7 +6,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { dynamicTool, jsonSchema, stepCountIs, streamText, wrapLanguageModel } from 'ai';
 import type { User } from './auth';
-import { favourites, pendingConfirmations, viewCart } from './commerce';
+import { dropConfirmations, favourites, pendingConfirmations, viewCart } from './commerce';
 import { chatAllergens, claimsPlaced, HIGH_VALUE_LIMIT, spendingLimit } from './guardrails';
 import { mealSlot } from './meal';
 
@@ -174,6 +174,9 @@ export async function* runGenie(o: { user: User; token: string; origin: string; 
       else if (part.type === 'finish') usage = { input: part.totalUsage.inputTokens ?? 0, output: part.totalUsage.outputTokens ?? 0 };
       else if (part.type === 'error') throw part.error;
     }
+    // A yes answers the reply just before it. If this message was not that yes, the older previews are over.
+    // Not after an error, so the user can repeat the yes.
+    if (pending.length && !placed && !needsSecondYes) await dropConfirmations(o.user, pending.map((p) => p.id));
     // The model once said "placed successfully" after a refusal. Whether an order exists is a fact, so the app says it.
     if (needsSecondYes && !placed) held = `Not placed yet. The total is ₹${pending[0].total}, which is above ₹${HIGH_VALUE_LIMIT}, so I need one more yes. Should I place this order?`;
     else if (!placed && !tracked && claimsPlaced(said)) {

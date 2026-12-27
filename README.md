@@ -187,7 +187,7 @@ Known limits: a third-party MCP client can send both confirmations above ₹2,00
 
 </details>
 
-After run 4 only three things changed: the web page, the handling of models that refuse or do not answer, and one prompt line that is added when a message mentions a drink (the catalogue has none, and no eval request mentions one). For the 40 intents the prompt, tools and rules are the ones that were evaluated.
+After run 4 only four things changed: the web page, a preview now ends when the user talks about something else (in the eval a yes always follows its preview directly), the handling of models that refuse or do not answer, and one prompt line that is added when a message mentions a drink (the catalogue has none, and no eval request mentions one). For the 40 intents the prompt, tools and rules are the ones that were evaluated.
 
 Full transcripts of every run are in [`evals/results/`](evals/results).
 
